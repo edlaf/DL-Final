@@ -1,0 +1,520 @@
+\documentclass[11pt]{article}
+\usepackage[margin=2.2cm]{geometry}
+\usepackage{amsmath,amssymb,bm}
+\usepackage{booktabs,tabularx,multirow,array}
+\usepackage{graphicx}
+\usepackage[section]{placeins}
+\usepackage{tikz}
+\usetikzlibrary{positioning,arrows.meta,fit,calc,backgrounds}
+\usepackage[most]{tcolorbox}
+\usepackage{xcolor}
+\usepackage{caption}
+\usepackage{enumitem}
+\usepackage{microtype}
+\usepackage{lmodern}
+\usepackage[T1]{fontenc}
+\usepackage{titlesec}
+\usepackage{fancyhdr}
+\usepackage[colorlinks=true,linkcolor=accent,citecolor=accent,urlcolor=accent]{hyperref}
+
+\definecolor{accent}{HTML}{1F4E79}
+\definecolor{cin}{HTML}{DCE8F5}
+\definecolor{cop}{HTML}{FBE9D7}
+\definecolor{catt}{HTML}{DFF0DA}
+\definecolor{crow}{HTML}{E7E0F7}
+\definecolor{cout}{HTML}{F6DADA}
+\definecolor{cgrey}{HTML}{F4F4F4}
+\titleformat{\section}{\Large\bfseries\color{accent}}{\thesection}{0.8em}{}
+\titleformat{\subsection}{\large\bfseries\color{accent}}{\thesubsection}{0.8em}{}
+\titleformat{\paragraph}[runin]{\bfseries\color{accent}}{}{}{}[.]
+\setlist{itemsep=2pt,topsep=3pt}
+\captionsetup{font=small,labelfont={bf,color=accent}}
+\pagestyle{fancy}\fancyhf{}
+\fancyhead[L]{\small\color{gray}Deep Learning Enhanced Systematic Equity Strategy}
+\fancyhead[R]{\small\color{gray}Final report}
+\fancyfoot[C]{\small\thepage}
+\renewcommand{\headrulewidth}{0.3pt}
+\newtcolorbox{keybox}[1]{colback=cgrey,colframe=accent,boxrule=0.6pt,arc=2pt,left=6pt,right=6pt,top=4pt,bottom=4pt,
+  fonttitle=\bfseries\small,title=#1}
+\newcommand{\R}{\mathbb{R}}
+\newcommand{\LN}{\operatorname{LN}}
+\tikzset{
+  b/.style={draw=black!55, rounded corners=2.5pt, align=center, font=\footnotesize, minimum height=7.5mm, inner sep=3pt, line width=0.5pt},
+  bin/.style={b, fill=cin}, bop/.style={b, fill=cop}, batt/.style={b, fill=catt}, brow/.style={b, fill=crow}, bout/.style={b, fill=cout},
+  arr/.style={-{Stealth[length=1.8mm]}, line width=0.6pt, black!70},
+  frame/.style={draw=accent!70, dashed, rounded corners=4pt, line width=0.6pt, inner sep=6pt},
+  lab/.style={font=\scriptsize\itshape, text=black!60},
+}
+
+\begin{document}
+
+\begin{center}
+{\color{accent}\rule{\linewidth}{1pt}}\\[6pt]
+{\LARGE\bfseries A correlation-aware transformer\\[2pt] for idiosyncratic equity returns}\\[6pt]
+{\large Random-matrix-filtered attention, stacking, and a factor-neutral long--short book}\\[4pt]
+{\color{accent}\rule{\linewidth}{1pt}}\\[4pt]
+{\small Deep Learning in Finance (Baruch MFE) --- Final project}
+\end{center}
+
+\begin{abstract}
+\noindent We forecast the next-day and next-week idiosyncratic return (the Fama--French five-factor residual) of the
+100 most liquid S\&P 500 stocks with a small transformer (43k parameters). The model uses only standard multi-head
+softmax attention, along each stock's last 40 days and across stocks. The one finance-specific ingredient is an
+additive attention bias built from the stocks' correlation matrices, cleaned with random matrix theory
+(Marchenko--Pastur eigenvalue clipping). A factor-neutrality penalty is used early in training, and there is no
+early stopping. On the November 2018 -- November 2020 test period, the four model variants reach daily rank ICs of
+0.016 to 0.028 ($t$ up to 4.2), against 0.002 for a ridge regression on the same inputs. Turned into a daily
+dollar-neutral long--short book by a factor-penalised mean--variance optimiser with 10 bps costs, the variant
+selected on the validation period earns a net Sharpe ratio of 0.76; the other variants earn 1.1 to 1.7 and the
+ridge book 1.6. None of these differences is statistically significant over two years. Ablations show that the
+correlation bias helps, and that RMT filtering of the matrix does not.
+\end{abstract}
+
+\tableofcontents
+
+%=====================================================================================================
+\section{Summary}
+\begin{keybox}{{Main results (test period Nov 2018 -- Nov 2020, never used for training or model choice)}}
+\begin{itemize}[leftmargin=12pt]
+  \item \textbf{Forecasting works out of sample.} Every transformer variant has a significant positive rank IC on
+        the next-day idiosyncratic return: 0.028 ($t=4.2$) for the 1-day idio model and 0.027 ($t=4.0$) for the
+        stack. A ridge regression on exactly the same inputs has no skill on the test period (IC 0.002, $t=0.2$).
+  \item \textbf{Portfolio.} With the factor-risk penalty $\varphi=1000$ and 10 bps costs, the book of the variant
+        selected on validation (normalised idio, 1 day) has a net Sharpe of 0.76, $+3.2\%$ a year and a maximum
+        drawdown of $-5.2\%$. The other variants earn Sharpe ratios of 1.10 (stack) to 1.70 (idio, 5 days).
+  \item \textbf{Honest caveat.} Over two years the standard error of a Sharpe ratio is about 0.9. The ranking of
+        books is therefore mostly noise. The ridge book (Sharpe 1.59) shows it: its forecast has no IC on the test
+        period, yet its book does well.
+  \item \textbf{Factor risk is the first-order effect.} Without the factor penalty ($\varphi=0$), most books lose
+        money during the Covid crash. The validation period (2015--2018) was too calm to reveal it.
+  \item \textbf{Ablations.} Removing the correlation bias lowers the IC (validation 0.023 $\to$ 0.020) and the Sharpe
+        (1.29 $\to$ 0.84). Removing the RMT filter changes neither the IC nor the Sharpe significantly.
+\end{itemize}
+\end{keybox}
+
+%=====================================================================================================
+\section{Data and point-in-time construction}
+\label{sec:data}
+
+\paragraph{Universe} The course data set (S\&P 500 daily adjusted closes, 2000--2020, GICS sectors and the daily
+Fama--French five factors). As required, we keep the 100 most liquid names: among stocks with at least 80\% price
+coverage, the 100 largest by mean dollar volume, measured \emph{before} 1 November 2018 (the start of the baseline
+backtest). Stocks are ordered by sector, then by hierarchical clustering of their training-period correlations.
+
+\paragraph{Idiosyncratic returns} For each stock, a rolling 252-day OLS regression of the excess return on the
+five factors gives betas $\bm\beta_{i,t}$ and an intercept. The residual of day $t$ uses the betas estimated up to
+$t-1$:
+\[
+\varepsilon_{i,t} = r_{i,t} - r^f_t - \bm\beta_{i,t-1}^\top \bm f_t .
+\]
+$\varepsilon$ is what is left once market, size, value, profitability and investment exposures are removed. It is
+the return a factor-neutral book earns.
+
+\paragraph{Targets} For a decision at the close of $t$ and a horizon $h\in\{1,5\}$ trading days:
+\[
+y^{\text{idio}}_{i,t} = \sum_{k=1}^{h}\varepsilon_{i,t+k},
+\qquad
+y^{\text{norm}}_{i,t} = \frac{y^{\text{idio}}_{i,t}}{\frac1N\sum_j |y^{\text{idio}}_{j,t}|}.
+\]
+Both are demeaned across stocks each day and scaled by their training standard deviation. The normalised version
+divides by the day's mean absolute idio return. With it, every date weighs the same in the loss, and calm periods
+count as much as turbulent ones. The model is always evaluated against the \emph{realised} forward idio return.
+
+\paragraph{Inputs} All inputs stamped at $t$ use data up to the close of $t$ only.
+\begin{itemize}[leftmargin=14pt]
+  \item \textbf{63 stock features}: returns and momentum (1 day to 12 months), distance to moving averages, RSI,
+        MACD, Bollinger position, realised and downside volatility, skewness, kurtosis, Parkinson volatility,
+        overnight / intraday returns, liquidity (dollar volume, Amihud), dividend yield, FF5 betas, intercept and
+        $R^2$, idiosyncratic returns, momentum and volatility, sector-relative returns, and four correlation-structure
+        features (mean correlation, market-mode loading, centrality). Each feature is mapped every day to the normal
+        quantile of its cross-sectional rank (rank-gauss), which removes outliers and scale.
+  \item \textbf{History}: each stock is described by 8 tokens, the feature vectors of $t, t-5, \dots, t-35$ (the last
+        40 trading days).
+  \item \textbf{19 market features}: market return and volatility over several windows, factor momentum, average
+        correlation and share of the top eigenvalue, cross-sectional dispersion, average idio volatility. They are
+        standardised with training statistics and clipped at $\pm5$.
+  \item \textbf{Correlation matrices}: the 63-day correlation matrices of idiosyncratic and of total returns,
+        filtered as described in Section~\ref{sec:rmt}.
+\end{itemize}
+
+\paragraph{Splits} Decision dates from January 2004 to December 2014 for training, from January 2015 to October 2018
+for validation, and from November 2018 to November 2020 for the test (the baseline's backtest period). A training
+target never ends after 31 December 2014. The test period is never used to train, to stop training or to pick an
+epoch.
+
+%=====================================================================================================
+\section{Random-matrix filtering of the correlation matrices}
+\label{sec:rmt}
+
+A correlation matrix of $N=100$ stocks estimated on $T=63$ days has more unknowns (4950) than observations
+($6300$ numbers, strongly dependent). Since $N>T$, it is singular, and most of its structure is estimation noise.
+Random matrix theory quantifies this. If the $N$ series were independent, the eigenvalues of their sample
+correlation matrix would follow the Marchenko--Pastur law, supported on
+\[
+\left[\lambda_-,\ \lambda_+\right],\qquad \lambda_\pm = \left(1\pm\sqrt{N/T}\right)^2 .
+\]
+Eigenvalues above $\lambda_+$ cannot be produced by noise: they are the market mode, sectors and other common
+idiosyncratic clusters. Eigenvalues below $\lambda_+$ are indistinguishable from noise.
+
+\paragraph{Eigenvalue clipping} (Laloux, Cizeau, Bouchaud and Potters, 1999). With $C=V\Lambda V^\top$:
+\[
+\tilde\lambda_k=\begin{cases}\lambda_k & \lambda_k>\lambda_+\\ \bar\lambda_{\text{noise}} & \lambda_k\le\lambda_+\end{cases},
+\qquad
+\tilde C = D^{-1/2}\, V\tilde\Lambda V^\top D^{-1/2},\quad D=\operatorname{diag}(V\tilde\Lambda V^\top).
+\]
+The noisy eigenvalues are replaced by their mean, which keeps the trace, and the unit diagonal is restored. The
+filtered matrix keeps the dominant co-movements and sets the bulk to a uniform level. It is full rank and well
+conditioned. Each date's matrix is filtered on its own, so the filter adds no look-ahead. With $N=100$ and $T=63$,
+$\lambda_+\approx 5.1$: on a typical day only a handful of eigenvalues of the idiosyncratic matrix are kept
+(Figure~\ref{fig:rmt}).
+
+\begin{figure}[ht]
+\centering
+\includegraphics[width=\linewidth]{../artifacts/figures/fig_rmt.png}
+\caption{Left: eigenvalues of the 63-day idiosyncratic correlation matrix on 31 March 2020 and the Marchenko--Pastur
+edge. Middle and right: the matrix before and after clipping (stocks in sector order, diagonal hidden).}
+\label{fig:rmt}
+\end{figure}
+
+%=====================================================================================================
+\section{Model}
+\label{sec:model}
+
+The model is a small transformer built only from standard components: linear embeddings, multi-head softmax
+attention, layer normalisation, a feed-forward network and residual connections. It treats the market at date $t$
+as an $N\times L$ grid of tokens ($N=100$ stocks, $L=8$ dates) and alternates attention along the two axes.
+
+\begin{figure}[ht]
+\centering
+\begin{tikzpicture}[node distance=4mm and 5mm]
+  \node[bin, minimum width=34mm] (x) {stock features\\ $X\in\R^{N\times L\times 63}$};
+  \node[bin, minimum width=26mm, right=6mm of x] (m) {market features\\ $m_t\in\R^{19}$};
+  \node[bin, minimum width=22mm, right=6mm of m] (s) {sector $s_i$};
+  \node[bin, minimum width=34mm, right=6mm of s] (c) {correlations $C^{\text{idio}}_t, C^{\text{tot}}_t$};
+  \node[bop, below=6mm of m, minimum width=95mm] (emb) {$h^{0}_{i,\ell} = \LN(W X_{i,\ell}) + p_\ell + e_{s_i} + \mathrm{MLP}(m_t)$};
+  \node[bop, below=6mm of c] (rmt) {RMT clipping\\ $\tilde C^{\text{idio}}_t, \tilde C^{\text{tot}}_t$};
+  \node[brow, below=7mm of emb, minimum width=95mm] (ta) {attention along time (each stock, 8 tokens)};
+  \node[batt, below=4mm of ta, minimum width=95mm] (sa) {attention across stocks (each date), scores $+\ \beta_{h,1}\tilde C^{\text{idio}}_{ij} + \beta_{h,2}\tilde C^{\text{tot}}_{ij}$};
+  \node[bop, below=4mm of sa, minimum width=95mm] (ff) {feed-forward $d\to 2d\to d$ (GELU)};
+  \node[frame, fit=(ta)(sa)(ff), label={[lab, align=right]left:$\times 3$ blocks\\pre-LN\\+ residual}] (blk) {};
+  \node[bout, below=7mm of ff, minimum width=60mm] (out) {$\hat y_{i,t} = w^\top \LN(h^{3}_{i,L})$};
+  \draw[arr] (x) -- (emb); \draw[arr] (m) -- (emb); \draw[arr] (s) -- (emb);
+  \draw[arr] (c) -- (rmt); \draw[arr] (rmt) |- (sa);
+  \draw[arr] (emb) -- (ta); \draw[arr] (ff) -- (out);
+\end{tikzpicture}
+\caption{Architecture. $p_\ell$: learned date-position embedding, $e_{s}$: sector embedding. The only finance-specific
+part is the additive bias of the attention across stocks, built from the RMT-filtered correlation matrices of date $t$
+with one learned weight per head and matrix.}
+\label{fig:arch}
+\end{figure}
+
+\paragraph{Attention along time} For each stock, its 8 tokens attend to each other with standard multi-head
+attention (4 heads of dimension 8). This reads the stock's recent trajectory: reversal, trend, volatility changes.
+
+\paragraph{Attention across stocks} For each date position, the 100 stocks attend to each other. The scores of
+head $h$ are
+\[
+s^{(h)}_{ij} = \frac{q^{(h)}_i\!\cdot k^{(h)}_j}{\sqrt{d_k}} + \beta_{h,1}\,\tilde C^{\text{idio}}_{ij,t} + \beta_{h,2}\,\tilde C^{\text{tot}}_{ij,t}\qquad (i\ne j),
+\]
+followed by a softmax over $j$. The bias works like the relative-position bias of language transformers, but the
+``distance'' between two stocks is their filtered correlation. A head with $\beta>0$ looks mostly at the stocks that
+co-move with $i$, for example to measure how far $i$ has drifted from its peers. A head with $\beta<0$ looks at
+unrelated stocks, and $\beta\approx0$ gives free content-based attention. The weights $\beta$ are learned
+(Figure~\ref{fig:beta}). Because the bias enters before the softmax, the model can also learn to ignore it.
+
+\paragraph{Size and regularisation} $d=32$, 3 blocks, 43k parameters. Dropout 40\% on the embeddings, attention
+weights and residual branches, and 20\% of the input features of each stock are dropped at random during training.
+
+%=====================================================================================================
+\section{Training}
+\label{sec:training}
+
+\paragraph{Loss} Huber loss ($\delta=1$) between the model output and the standardised target, over all stocks
+and dates of a batch of 16 decision dates. During the first half of training we add a factor-neutrality penalty:
+\[
+\mathcal L = \operatorname{Huber}(\hat y, y) + \lambda_e \cdot \frac{1}{5B}\sum_{t\in\text{batch}}\sum_{k=1}^{5}
+\operatorname{corr}_i\!\left(\hat y_{\cdot,t}, \beta^{(k)}_{\cdot,t}\right)^2,
+\qquad \lambda_e = \tfrac12\left(1+\cos\left(\pi\,\min(1, e/9.5)\right)\right).
+\]
+At epoch $e$ the weight $\lambda_e$ falls from 1 to 0 by mid-training. Without the penalty, the network first learns
+the cheapest signal, which is the stocks' factor exposures. Forcing the early forecasts to be uncorrelated with the
+five betas steers it towards stock-specific information. Once the penalty is off, it can use factor information
+again where it really predicts the idiosyncratic return.
+
+\paragraph{Optimisation} AdamW ($\beta=(0.9, 0.95)$, weight decay 0.05 on weight matrices), learning rate $10^{-3}$
+with a 5\% linear warm-up and cosine decay to 5\%, gradient clipping at 1, 20 epochs.
+
+\paragraph{No early stopping} Every model trains for 20 epochs and the last epoch is used. Validation and test
+IC are logged at every epoch for the figures only. Nothing (epoch, stack weights, architecture) is chosen on the
+test period.
+
+\paragraph{Stack} Four members share the architecture, inputs and training. They differ in the target: idio or
+normalised idio, at $h=1$ or $h=5$ days. Their forecasts are z-scored across stocks each day and combined with
+fixed equal weights, $z^{\text{stack}} = \sum_{m=1}^{4} z^{(m)}/\sqrt4$. The two targets weigh dates differently and
+the two horizons capture faster and slower effects, so the members' errors are only partly correlated.
+
+%=====================================================================================================
+\section{Forecasting results}
+\label{sec:ic}
+
+Table~\ref{tab:ic} reports the daily Spearman rank IC between each forecast and the realised forward idiosyncratic
+return, always at the \textbf{last epoch}. To compare members on a common scale, every forecast is also scored
+against the \emph{next-day} idio return (columns ``1-day''). The $t$-statistics are Newey--West with $2h$ lags,
+because $h$-day targets overlap.
+
+\begin{table}[ht]
+\centering\small
+\caption{Rank IC at the last epoch. ``Own'': against the member's own target horizon. ``1-day'': against the next-day
+idio return. The stack is scored against the next-day return.}
+\label{tab:ic}
+\begin{tabular}{@{}lcccccc@{}}
+\toprule
+ & \multicolumn{3}{c}{Validation 2015--2018} & \multicolumn{3}{c}{Test Nov 2018 -- Nov 2020}\\
+\cmidrule(lr){2-4}\cmidrule(lr){5-7}
+Model & IC own & IC 1-day & $t$ (1-day) & IC own & IC 1-day & $t$ (1-day)\\
+\midrule
+idio, 1 day             & 0.0233 & 0.0233 & 5.1 & 0.0281 & 0.0281 & 4.2\\
+idio, 5 days            & 0.0339 & 0.0198 & 4.2 & 0.0176 & 0.0164 & 2.6\\
+normalised idio, 1 day  & 0.0231 & 0.0231 & 4.7 & 0.0244 & 0.0244 & 3.6\\
+normalised idio, 5 days & 0.0327 & 0.0189 & 4.1 & 0.0267 & 0.0201 & 3.1\\
+\midrule
+\textbf{Stack}          & ---    & \textbf{0.0227} & 4.8 & --- & \textbf{0.0265} & 4.0\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{itemize}[leftmargin=14pt]
+  \item \textbf{Every member predicts out of sample}: the test IC is between 0.016 and 0.028 against the next-day
+        return. The forecasts are cross-sectionally ranked correctly on 55--58\% of the test days.
+  \item \textbf{Validation and test agree} for the 1-day members. The idio 5-day member is the exception: it is the
+        best on validation (0.034 on its own horizon) and the weakest on test (0.018, $t=1.4$). This is a reminder
+        that one validation period is a noisy guide.
+  \item \textbf{The stack is not the best forecaster}: its IC (0.027 on test) is below that of the best member. Its
+        purpose is diversification: the members' errors are only partly correlated, so the stacked signal is more
+        stable from day to day. This matters for a portfolio that pays transaction costs (Section~\ref{sec:backtest}).
+  \item \textbf{The factor penalty shapes training} (Figure~\ref{fig:training}). While it is on (epochs 0--9), the
+        IC stays near zero. It rises as soon as the penalty fades and is stable over the last epochs for the 1-day
+        members, so taking the last epoch is not a lucky draw. The 5-day members move more: on test, the idio 5-day IC
+        drifts down from 0.023 to 0.018 after epoch 10.
+\end{itemize}
+
+\begin{figure}[ht]
+\centering
+\includegraphics[width=\linewidth]{../artifacts/figures/fig_training.png}
+\caption{Mean daily rank IC per epoch on validation (left) and test (right) for the four members (solid) and the two
+ablations (dashed). Grey: epochs where the factor-neutrality penalty is active.}
+\label{fig:training}
+\end{figure}
+
+\paragraph{What the correlation bias learns} Figure~\ref{fig:beta} shows the learned weights $\beta_{h,k}$ of the
+bias. They stay close to their initial value of 1, between 0.8 and 1.25, and are all positive. Every head of every
+block puts more attention on the stocks most correlated with the query stock, in idiosyncratic as well as in total
+returns. No head learns to avoid them. In practice, the network mostly uses the filtered correlation as a fixed
+prior on whom to look at, and learns the content of the comparison through $Q$ and $K$.
+
+\begin{figure}[ht]
+\centering
+\includegraphics[width=\linewidth]{../artifacts/figures/fig_beta.png}
+\caption{Learned weights of the correlation bias, per block (b) and head (h), for the idio (blue) and total-return
+(orange) correlation matrices.}
+\label{fig:beta}
+\end{figure}
+
+
+%=====================================================================================================
+\section{Portfolio construction}
+\label{sec:portfolio}
+
+Every test day, at the close, the forecast is turned into a dollar-neutral long--short book held over the next day:
+\[
+\max_{w}\ a_t^\top w - \frac{\lambda}{2} w^\top \Sigma_t w - \varphi\, w^\top B_t F_t B_t^\top w - \kappa\,\lVert w-w_{t-1}\rVert_1
+\quad\text{s.t.}\quad |w_i|\le 2\%,\ \textstyle\sum_i w_i = 0,\ \lVert w\rVert_1\le 1 .
+\]
+\begin{itemize}[leftmargin=14pt]
+  \item $a_{i,t} = \mathrm{IC}\cdot\sigma_{i,t}\cdot z_{i,t}\sqrt{h}/h$ is the Grinold expected return. It uses
+        $\mathrm{IC}=0.02$, the trailing 63-day idio volatility $\sigma$ and the z-scored forecast.
+  \item $\Sigma_t$ is the Ledoit--Wolf covariance of the last 252 daily returns, with $\lambda=5$.
+  \item $B_tF_tB_t^\top$ is the factor part of the risk: $B_t$ holds the stocks' FF5 betas and $F_t$ is the trailing
+        252-day factor covariance. $w^\top B F B^\top w$ is the variance of the book's factor return, and $\varphi$
+        scales this extra penalty. $\varphi=0$ is plain mean--variance, $\varphi=1000$ is close to factor-neutral.
+  \item $\kappa=10$ bps: the optimiser only trades when the expected gain beats the cost. The realised cost is also
+        10 bps per unit of turnover.
+  \item Warm start: the book on the first test day is the cost-free solution at the previous close, for the alpha
+        averaged over the 5 previous days. Entering it is charged as turnover.
+\end{itemize}
+The problem is a convex quadratic programme, solved with CLARABEL in cvxpy.
+
+%=====================================================================================================
+\section{Backtest}
+\label{sec:backtest}
+\paragraph{Choice of the final book} The factor penalty and the signal are chosen as follows.
+\begin{itemize}[leftmargin=14pt]
+  \item \textbf{Factor penalty: a risk mandate.} The model forecasts idiosyncratic returns, so the book should not
+        carry factor risk: $\varphi=1000$, which makes the penalty dominate the factor part of the risk. We report
+        transparently that we fixed this mandate \emph{after} seeing that $\varphi=0$ fails on the test period. The
+        validation backtest alone prefers $\varphi=0$ (Table~\ref{tab:bt-val}): in calm 2015--2018, factor exposure
+        paid.
+  \item \textbf{Signal: chosen on validation} at $\varphi=1000$ among the four members and the stack. The best is
+        the normalised idio 1-day model (validation Sharpe 0.94, just ahead of the stack at 0.92).
+\end{itemize}
+
+\begin{table}[ht]
+\centering\small
+\caption{Validation backtest (Jan 2015 -- Oct 2018, 960 days): net Sharpe ratio, 10 bps costs. The ridge chose
+its penalty on the validation IC, so its row is in-sample.}
+\label{tab:bt-val}
+\begin{tabular}{@{}lccc@{}}
+\toprule
+Signal & $\varphi=0$ & $\varphi=100$ & $\varphi=1000$\\
+\midrule
+idio, 1 day            & 0.63 & 0.73 & 0.86\\
+idio, 5 days           & 1.03 & 0.84 & 0.79\\
+normalised idio, 1 day & 1.07 & 1.01 & \textbf{0.94}\\
+normalised idio, 5 days& 0.88 & 0.80 & 0.75\\
+stack                  & 0.91 & 0.95 & 0.92\\
+ridge (in-sample choice) & 1.69 & 1.55 & 1.46\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{table}[ht]
+\centering\small
+\caption{Test backtest (Nov 2018 -- Nov 2020, 519 days), $\varphi=1000$, net of 10 bps. Annualised with 252 days.
+Win rate: share of days with a positive net return. Turnover: one-way, per day. Last two rows: the course
+baseline notebook (long-only, weekly, PyPortfolioOpt maximum Sharpe) and the market, same period, for reference
+only (different book).}
+\label{tab:bt-test}
+\begin{tabular}{@{}lcccccccc@{}}
+\toprule
+Book & Sharpe & CAGR & Sortino & Max DD & Calmar & Vol & Win rate & Turnover\\
+\midrule
+\textbf{normalised idio, 1 day (selected)} & \textbf{0.76} & \textbf{3.2\%} & \textbf{1.10} & $\mathbf{-5.2\%}$ & \textbf{0.61} & \textbf{4.2\%} & \textbf{53.0\%} & \textbf{0.7\%}\\
+idio, 1 day             & 1.29 & 5.2\% & 1.97 & $-2.9\%$ & 1.80 & 4.0\% & 52.8\% & 0.6\%\\
+idio, 5 days            & 1.70 & 6.2\% & 2.55 & $-2.2\%$ & 2.84 & 3.6\% & 53.4\% & 0.3\%\\
+normalised idio, 5 days & 1.14 & 4.2\% & 1.62 & $-3.0\%$ & 1.40 & 3.6\% & 55.7\% & 0.3\%\\
+stack                   & 1.10 & 4.5\% & 1.74 & $-3.3\%$ & 1.38 & 4.1\% & 52.6\% & 1.0\%\\
+ridge baseline          & 1.59 & 7.0\% & 2.44 & $-4.1\%$ & 1.71 & 4.3\% & 53.9\% & 0.7\%\\
+\midrule
+course baseline (max Sharpe, long-only) & 0.48 & 9.2\% & 0.36 & $-29.5\%$ & 0.31 & 23.2\% & 58.3\% & 12.4\%/wk\\
+market                  & 0.75 & 17.0\% & 0.68 & $-32.3\%$ & 0.53 & 25.0\% & 62.0\% & ---\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[ht]
+\centering
+\includegraphics[width=\linewidth]{../artifacts/figures/fig_equity.png}
+\caption{Cumulative net return of the long--short books ($\varphi=1000$, 10 bps) on the test period. Thick: the
+book selected on validation, with its drawdown below. Shaded: Covid crash.}
+\label{fig:equity}
+\end{figure}
+
+\paragraph{Reading the results}
+\begin{itemize}[leftmargin=14pt]
+  \item \textbf{All books are profitable net of costs at $\varphi=1000$}, with small drawdowns ($-2\%$ to $-5\%$)
+        and low turnover (0.3--1\% a day). They are market-neutral by construction. They have nothing in common with
+        the long-only baseline, whose $-30\%$ drawdown is the market's.
+  \item \textbf{The differences between books are not significant.} The standard error of an annualised Sharpe
+        ratio over $T=2.06$ years is $\sqrt{(1+\mathrm{SR}^2/2)/T}\approx0.8$--$0.9$. The paired $t$-statistic of the
+        daily return difference is $-0.9$ for stack minus ridge and $-0.7$ for idio 1-day minus ridge. Only the
+        books' own Sharpe ratios are distinguishable from zero: idio 5-day $t\approx2.4$, idio 1-day $1.9$, selected
+        book $1.1$.
+  \item \textbf{IC and Sharpe disagree.} The ridge forecast has no rank IC on the test period, yet its book has one
+        of the best Sharpe ratios. A two-year book's Sharpe mixes forecast skill with what the risk model does to
+        the position (Ledoit--Wolf covariance, factor penalty, cost), and with luck. The IC isolates the forecast. On
+        that measure the transformer is clearly better than the linear model.
+  \item \textbf{Stacking increases turnover.} The stack's turnover (1\% a day) is higher than that of any of its
+        members (0.3--0.7\%). Combining members that disagree makes the composite ranking change more from day to day, and the
+        cost eats the diversification gain.
+  \item \textbf{Factor risk dominates the choice of $\varphi$.} At $\varphi=0$ the books have drawdowns of 6--13\%,
+        mostly in the Covid crash: the selected book's test Sharpe is $-0.64$ at $\varphi=0$ and $0.76$ at $\varphi=1000$.
+\end{itemize}
+
+%=====================================================================================================
+\section{Ablations}
+\label{sec:ablation}
+Two ablations of the idio 1-day model change one component each and keep everything else, including the seed.
+
+\begin{table}[ht]
+\centering\small
+\caption{Ablations of the idio 1-day model. Rank IC at the last epoch; test book at $\varphi=1000$, 10 bps.}
+\label{tab:abl}
+\begin{tabular}{@{}lcccc@{}}
+\toprule
+Model & IC validation & IC test & Test Sharpe & Test max DD\\
+\midrule
+full model (RMT-filtered correlation bias) & 0.0233 & 0.0281 & 1.29 & $-2.9\%$\\
+no RMT filter (raw sample correlations in the bias) & 0.0262 & 0.0275 & 1.69 & $-2.2\%$\\
+no correlation bias (plain attention across stocks) & 0.0199 & 0.0269 & 0.84 & $-4.6\%$\\
+ridge on the same inputs & 0.0095 & 0.0016 & 1.59 & $-4.1\%$\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{itemize}[leftmargin=14pt]
+  \item \textbf{The correlation bias helps.} Without it, the validation IC drops by 15\% and the book's Sharpe falls
+        from 1.29 to 0.84. Telling the attention which stocks co-move is useful information that plain
+        content-based attention does not recover from the features alone.
+  \item \textbf{The RMT filter does not.} The unfiltered version is as good, or better (Sharpe 1.69, $t$ of the
+        difference $0.9$, not significant). This is consistent with Figure~\ref{fig:beta}: the bias is used as a
+        smooth prior on whom to attend to. Before the softmax, the noise of the sample matrix is averaged over 100
+        stocks and four heads, so cleaning it buys little. RMT filtering matters when the matrix is inverted, as in
+        portfolio optimisation, where it amplifies noise. It matters much less when the matrix only weights
+        attention.
+  \item \textbf{Deep vs linear.} On the same point-in-time inputs, the transformer's IC is 2.5 times the ridge's on
+        validation, and the ridge has none on test. The non-linear, cross-sectional and temporal structure carries
+        most of the predictability.
+\end{itemize}
+
+%=====================================================================================================
+\section{Overfitting and limitations}
+\label{sec:limits}
+\begin{itemize}[leftmargin=14pt]
+  \item \textbf{Short test, one regime change.} Two years and 519 days give Sharpe ratios with a standard error near
+        0.9, and the period contains the Covid crash. No book is significantly better than another.
+  \item \textbf{Choices informed by the test.} The architecture was developed on this data set, and the factor-risk
+        mandate $\varphi=1000$ was fixed after seeing that $\varphi=0$ fails on test. Epochs, the stack and the
+        signal choice are free of test information, but the overall research process is not. The headline numbers
+        should be read as optimistic.
+  \item \textbf{One seed.} Every model is trained once (seed 42), and on Apple GPUs training is not bit-reproducible.
+        The ablation differences in IC (0.002--0.004) are of the order of seed noise.
+  \item \textbf{Survivorship.} The course universe keeps stocks with prices on at least 80\% of 2000--2020 days. A
+        stock must therefore have survived most of the sample, a mild look-ahead in the universe (not in the inputs,
+        see the check below).
+  \item \textbf{Costs.} A flat 10 bps per unit of turnover, no market impact and no borrow cost for the short side.
+        The books trade little (0.3--1\% of capital a day), so this matters less than for the baseline.
+\end{itemize}
+
+\paragraph{Mitigation} Dropout (40\%) and feature dropout (20\%), weight decay, a 43k-parameter model for about
+277{,}000 training stock-days, and no early stopping or epoch selection. The factor penalty keeps the forecasts away
+from factor exposures. A separate validation period is used for every choice that is made. We also run an explicit
+look-ahead test (\texttt{dlfinal/leakage\_check.py}): the full data set is rebuilt from prices truncated at 28 June
+2019, and every input stamped on or before that date is identical to the full build (maximum difference 0).
+Targets are identical up to five days before the cut.
+
+%=====================================================================================================
+\section{Conclusion}
+A small transformer with standard attention, plus one inductive bias (correlated stocks attend to each other),
+forecasts next-day idiosyncratic returns out of sample, with a rank IC near 0.027 and $t\approx4$. A linear model on
+the same inputs does not. The bias is useful, and cleaning the correlation matrix with random matrix theory is not
+needed for this use. Translating the forecasts into a profitable book required one thing above all: removing factor
+risk in the optimiser. The resulting market-neutral books earn net Sharpe ratios of 0.8 to 1.7 over 2018--2020 with
+small drawdowns. With two years of test data, however, we cannot rank them, and we cannot claim to beat a linear
+benchmark on portfolio performance. The forecasting result is the robust one.
+
+\section*{References}
+\small
+\begin{itemize}[leftmargin=14pt]
+  \item L. Laloux, P. Cizeau, J.-P. Bouchaud, M. Potters (1999). Noise dressing of financial correlation matrices.
+        \emph{Physical Review Letters} 83.
+  \item V. A. Marchenko, L. A. Pastur (1967). Distribution of eigenvalues for some sets of random matrices.
+        \emph{Math. USSR-Sbornik} 1.
+  \item J. Guijarro-Ordonez, M. Pelger, G. Zanotti (2022). Deep learning statistical arbitrage. Working paper.
+  \item A. Vaswani et al. (2017). Attention is all you need. \emph{NeurIPS}.
+  \item O. Ledoit, M. Wolf (2004). A well-conditioned estimator for large-dimensional covariance matrices.
+        \emph{Journal of Multivariate Analysis} 88.
+  \item R. Grinold, R. Kahn (2000). \emph{Active Portfolio Management}. McGraw-Hill.
+  \item E. Fama, K. French (2015). A five-factor asset pricing model. \emph{Journal of Financial Economics} 116.
+\end{itemize}
+
+\end{document}

@@ -1,0 +1,296 @@
+\documentclass[aspectratio=169,10pt]{beamer}
+\usepackage{amsmath,amssymb}
+\usepackage{booktabs}
+\usepackage{graphicx}
+\usepackage{tikz}
+\usetikzlibrary{positioning,arrows.meta,fit}
+\usepackage{lmodern}
+\usepackage[T1]{fontenc}
+
+\definecolor{accent}{HTML}{1F4E79}
+\definecolor{accent2}{HTML}{257DE0}
+\definecolor{cin}{HTML}{DCE8F5}
+\definecolor{cop}{HTML}{FBE9D7}
+\definecolor{catt}{HTML}{DFF0DA}
+\definecolor{crow}{HTML}{E7E0F7}
+\definecolor{cout}{HTML}{F6DADA}
+\definecolor{cgrey}{HTML}{F4F4F4}
+\usetheme{default}
+\setbeamercolor{frametitle}{fg=accent}
+\setbeamercolor{title}{fg=accent}
+\setbeamercolor{structure}{fg=accent}
+\setbeamercolor{block title}{bg=accent,fg=white}
+\setbeamercolor{block body}{bg=cgrey}
+\setbeamerfont{frametitle}{series=\bfseries,size=\large}
+\setbeamertemplate{navigation symbols}{}
+\setbeamertemplate{itemize items}[circle]
+\setbeamertemplate{footline}{\hfill\color{gray}\scriptsize\insertframenumber\,/\,\inserttotalframenumber\hspace{6pt}\vspace{4pt}}
+\newcommand{\R}{\mathbb{R}}
+\tikzset{
+  b/.style={draw=black!55, rounded corners=2.5pt, align=center, font=\scriptsize, minimum height=6.5mm, inner sep=3pt, line width=0.5pt},
+  bin/.style={b, fill=cin}, bop/.style={b, fill=cop}, batt/.style={b, fill=catt}, brow/.style={b, fill=crow}, bout/.style={b, fill=cout},
+  arr/.style={-{Stealth[length=1.6mm]}, line width=0.6pt, black!70},
+  frame/.style={draw=accent!70, dashed, rounded corners=4pt, line width=0.6pt, inner sep=5pt},
+}
+
+\title{A correlation-aware transformer for idiosyncratic equity returns}
+\subtitle{Random-matrix-filtered attention, stacking, factor-neutral long--short}
+\date{Deep Learning in Finance --- Final project}
+
+\begin{document}
+
+\begin{frame}
+\titlepage
+\end{frame}
+
+%---------------------------------------------------------------------------------------------------
+\begin{frame}{The problem}
+\begin{itemize}
+  \item \textbf{Universe}: the 100 most liquid S\&P 500 names (ranked before Nov 2018), daily data 2000--2020.
+  \item \textbf{Target}: the next-day (and next-week) \textbf{idiosyncratic} return, i.e. the Fama--French 5-factor
+        residual with betas known the day before:
+        \[ \varepsilon_{i,t} = r_{i,t}-r^f_t-\boldsymbol\beta_{i,t-1}^\top \boldsymbol f_t \]
+  \item This is the return a factor-neutral book earns: we forecast it, not factor exposures.
+  \item \textbf{Splits}: train 2004--2014, validation 2015 -- Oct 2018, test Nov 2018 -- Nov 2020 (the baseline's
+        backtest period, Covid included).
+  \item \textbf{Deep learning}: a transformer whose attention between stocks is guided by their
+        \textbf{random-matrix-cleaned correlation matrix}, followed by a stack of four such models and a
+        factor-penalised mean--variance optimiser.
+\end{itemize}
+\end{frame}
+
+%---------------------------------------------------------------------------------------------------
+\begin{frame}{Inputs: point-in-time by construction}
+\begin{columns}[T]
+\begin{column}{0.5\textwidth}
+\textbf{Per stock, 8 tokens} ($t, t-5, \dots, t-35$), 63 features each:
+\begin{itemize}\small
+  \item returns, momentum, moving-average gaps, RSI, MACD, Bollinger
+  \item volatility, skewness, kurtosis, Parkinson, overnight / intraday
+  \item liquidity, dividend yield
+  \item FF5 betas, alpha, $R^2$; idio returns, momentum and volatility
+  \item sector-relative returns, correlation-structure features
+\end{itemize}
+Rank-gauss across stocks every day.
+\end{column}
+\begin{column}{0.5\textwidth}
+\textbf{Per date}: 19 market features (market and factor returns, volatility, average correlation, dispersion).\\[6pt]
+\textbf{Per pair of stocks}: 63-day correlation matrices of idio and total returns, RMT-filtered.\\[6pt]
+\begin{block}{No look-ahead}\small
+Betas for $\varepsilon_t$ use days $\le t-1$, all windows are trailing, and the universe is ranked before the test.
+A rebuild from prices truncated at a date reproduces every input up to that date (\texttt{leakage\_check}).
+\end{block}
+\end{column}
+\end{columns}
+\end{frame}
+
+%---------------------------------------------------------------------------------------------------
+\begin{frame}{Cleaning the correlation matrix with random matrix theory}
+\begin{columns}[c]
+\begin{column}{0.42\textwidth}
+\small
+$N=100$ stocks, $T=63$ days: $N>T$, so the sample matrix is singular and mostly noise.\\[4pt]
+For independent series, the eigenvalues fill the Marchenko--Pastur support
+\[ \lambda\le\lambda_+=\bigl(1+\sqrt{N/T}\bigr)^2\approx 5.1 .\]
+\textbf{Clipping}: keep the eigenvalues above $\lambda_+$ (market, sectors), replace the others by their mean,
+restore the unit diagonal.\\[4pt]
+Each date is filtered on its own (no look-ahead). Only a handful of eigenvalues survive.
+\end{column}
+\begin{column}{0.58\textwidth}
+\includegraphics[width=\linewidth]{../artifacts/figures/fig_rmt.png}
+\end{column}
+\end{columns}
+\end{frame}
+
+%---------------------------------------------------------------------------------------------------
+\begin{frame}{Model: a plain transformer on a stocks $\times$ time grid}
+\begin{columns}[c]
+\begin{column}{0.55\textwidth}
+\centering
+\begin{tikzpicture}[node distance=2.5mm]
+  \node[bin, minimum width=62mm] (in) {features $X\in\R^{100\times8\times63}$, market, sector};
+  \node[bop, below=of in, minimum width=62mm] (emb) {linear embedding + position + sector + market MLP};
+  \node[brow, below=4mm of emb, minimum width=62mm] (ta) {attention along time (per stock)};
+  \node[batt, below=of ta, minimum width=62mm] (sa) {attention across stocks + correlation bias};
+  \node[bop, below=of sa, minimum width=62mm] (ff) {feed-forward};
+  \node[frame, fit=(ta)(sa)(ff)] {};
+  \node[right=3mm of sa, font=\scriptsize, text=accent] {$\times3$};
+  \node[bout, below=4mm of ff, minimum width=40mm] (out) {forecast $\hat y_{i,t}$};
+  \draw[arr] (in)--(emb); \draw[arr] (emb)--(ta); \draw[arr] (ff)--(out);
+\end{tikzpicture}
+\end{column}
+\begin{column}{0.45\textwidth}
+\small
+Scores of head $h$ between stocks $i \ne j$:
+\[ s^{(h)}_{ij}=\frac{q_i\cdot k_j}{\sqrt{d_k}}+\beta_{h,1}\tilde C^{\text{idio}}_{ij}+\beta_{h,2}\tilde C^{\text{tot}}_{ij}\]
+\begin{itemize}
+  \item like a relative-position bias, where the ``distance'' is the filtered correlation
+  \item $\beta$ learned per head: look at peers ($\beta>0$), at unrelated names ($\beta<0$), or ignore it
+  \item $d=32$, 4 heads, 3 blocks, \textbf{43k parameters}
+  \item dropout 40\%, feature dropout 20\%
+\end{itemize}
+\end{column}
+\end{columns}
+\end{frame}
+
+%---------------------------------------------------------------------------------------------------
+\begin{frame}{Training}
+\begin{itemize}
+  \item \textbf{Loss}: Huber on the standardised target, plus a \textbf{factor-neutrality penalty} during the first
+        half of training:
+        \[ \mathcal L = \mathrm{Huber}(\hat y,y)+\lambda_e\,\overline{\operatorname{corr}_i(\hat y,\beta^{(k)})^2},
+           \qquad \lambda_e: 1\to0 \text{ (cosine) by epoch 10} \]
+        This keeps the network from first learning the cheapest signal, the factor exposures.
+  \item AdamW, learning rate $10^{-3}$, warm-up + cosine decay, batches of 16 dates, \textbf{20 epochs, no early stopping}:
+        the last epoch is used, so nothing is selected on the test period.
+  \item \textbf{Stack}: 4 members with the same architecture and training, which differ in the target:
+        \begin{itemize}
+          \item idio or \emph{normalised} idio (divided by the day's mean $|\varepsilon|$: every date weighs the same)
+          \item horizon 1 day or 5 days
+        \end{itemize}
+        Combined with fixed weights: $z^{\text{stack}}=\sum_m z^{(m)}/\sqrt4$.
+\end{itemize}
+\end{frame}
+
+%---------------------------------------------------------------------------------------------------
+\begin{frame}{Forecasting: rank IC}
+\begin{columns}[c]
+\begin{column}{0.46\textwidth}
+\small
+\begin{tabular}{@{}lcc@{}}
+\toprule
+Daily rank IC (last epoch) & Val & Test\\
+\midrule
+idio, 1 day & 0.023 & \textbf{0.028}\\
+idio, 5 days$^*$ & 0.020 & 0.016\\
+normalised, 1 day & 0.023 & 0.024\\
+normalised, 5 days$^*$ & 0.019 & 0.020\\
+\textbf{stack} & 0.023 & 0.027\\
+\midrule
+ridge, same inputs & 0.010 & 0.002\\
+\bottomrule
+\end{tabular}\\[3pt]
+{\scriptsize $^*$scored on the next-day return. Test $t$-stats 2.6--4.2 (Newey--West); ridge $t=0.2$.}
+\end{column}
+\begin{column}{0.54\textwidth}
+\includegraphics[width=\linewidth]{../artifacts/figures/fig_training.png}\\
+{\scriptsize IC is near zero while the factor penalty is on (grey), then jumps.}
+\end{column}
+\end{columns}
+\end{frame}
+
+%---------------------------------------------------------------------------------------------------
+\begin{frame}{From forecast to portfolio}
+\small
+Each day at the close, a dollar-neutral book held over the next day:
+\[ \max_w\ a^\top w-\tfrac{\lambda}{2}w^\top\Sigma w-\varphi\,w^\top BFB^\top w-\kappa\lVert w-w_{t-1}\rVert_1
+   \quad |w_i|\le2\%,\ \textstyle\sum w_i=0,\ \lVert w\rVert_1\le1 \]
+\begin{itemize}
+  \item $a_i=\mathrm{IC}\cdot\sigma_i\cdot z_i$ (Grinold, IC $=0.02$, trailing idio vol)
+  \item $\Sigma$: Ledoit--Wolf, 252 days, $\lambda=5$
+  \item $w^\top BFB^\top w$: variance of the book's FF5 factor return; $\varphi\in\{0,100,1000\}$
+  \item $\kappa=10$ bps in the optimiser, 10 bps realised per unit of turnover
+  \item warm start: the book starts invested (cost-free solution on the day before the test, entry charged)
+\end{itemize}
+\end{frame}
+
+%---------------------------------------------------------------------------------------------------
+\begin{frame}{Backtest (Nov 2018 -- Nov 2020, net of costs)}
+\begin{columns}[T]
+\begin{column}{0.6\textwidth}
+\small
+\textbf{Choice}: $\varphi=1000$ as a factor-neutral mandate (fixed after seeing that $\varphi=0$ fails on test),
+signal picked on the \textbf{validation} backtest: normalised idio, 1 day.\\[4pt]
+\begin{tabular}{@{}lccc@{}}
+\toprule
+Test, $\varphi=1000$, 10 bps & Sharpe & CAGR & Max DD\\
+\midrule
+\textbf{selected (norm. idio 1d)} & \textbf{0.76} & \textbf{3.2\%} & $\mathbf{-5.2\%}$\\
+idio, 1 day & 1.29 & 5.2\% & $-2.9\%$\\
+idio, 5 days & 1.70 & 6.2\% & $-2.2\%$\\
+norm. idio, 5 days & 1.14 & 4.2\% & $-3.0\%$\\
+stack & 1.10 & 4.5\% & $-3.3\%$\\
+ridge & 1.59 & 7.0\% & $-4.1\%$\\
+\midrule
+course baseline (long-only) & 0.48 & 9.2\% & $-29.5\%$\\
+\bottomrule
+\end{tabular}
+\end{column}
+\begin{column}{0.4\textwidth}
+\small
+\begin{itemize}
+  \item all books profitable net, drawdowns $-2$ to $-5\%$, turnover 0.3--1\%/day
+  \item Sharpe s.e.\ over 2 years $\approx 0.9$: \textbf{no book is significantly better} (stack $-$ ridge: $t=-0.9$)
+  \item ridge: no IC on test, good Sharpe $\Rightarrow$ Sharpe $\ne$ skill
+  \item $\varphi=0$: drawdowns of 6--13\% in the Covid crash
+\end{itemize}
+\end{column}
+\end{columns}
+\end{frame}
+
+%---------------------------------------------------------------------------------------------------
+\begin{frame}{Equity curve}
+\centering
+\IfFileExists{../artifacts/figures/fig_equity.png}{\includegraphics[width=0.92\linewidth]{../artifacts/figures/fig_equity.png}}{\fbox{\parbox[c][5cm][c]{0.8\linewidth}{\centering equity curve: pending backtest}}}
+\end{frame}
+
+%---------------------------------------------------------------------------------------------------
+\begin{frame}{Ablations: what does the correlation bias bring?}
+\begin{columns}[c]
+\begin{column}{0.58\textwidth}
+\small
+\begin{tabular}{@{}lccc@{}}
+\toprule
+idio 1-day model & IC val & IC test & Sharpe\\
+\midrule
+full (RMT-filtered bias) & 0.023 & 0.028 & 1.29\\
+no RMT filter & 0.026 & 0.027 & 1.69\\
+no correlation bias & 0.020 & 0.027 & 0.84\\
+ridge, same inputs & 0.010 & 0.002 & 1.59\\
+\bottomrule
+\end{tabular}
+\end{column}
+\begin{column}{0.42\textwidth}
+\small
+\begin{itemize}
+  \item \textbf{The bias helps}: validation IC $-15\%$ and Sharpe $1.29\to0.84$ without it
+  \item \textbf{RMT filtering does not}: the bias is a smooth prior, averaged over 100 stocks before the softmax.
+        The noise only hurts when the matrix is inverted.
+  \item learned $\beta\approx 0.8$--$1.25$, all $>0$: every head attends more to correlated peers
+\end{itemize}
+\end{column}
+\end{columns}
+\end{frame}
+
+%---------------------------------------------------------------------------------------------------
+\begin{frame}{Limits and overfitting}
+\begin{itemize}
+  \item \textbf{Short test}: 2 years, one regime break (Covid); Sharpe standard error $\approx0.9$.
+  \item \textbf{Research process saw the test}: architecture iterations, and the $\varphi=1000$ mandate. Epochs,
+        stack and signal choice are free of it. Read the headline as optimistic.
+  \item \textbf{One seed}; ablation IC differences are of the order of seed noise.
+  \item \textbf{Survivorship}: the course universe needs 80\% price coverage over 2000--2020.
+  \item \textbf{Costs}: flat 10 bps, no impact or borrow cost (books trade little).
+\end{itemize}
+\vspace{4pt}
+\begin{block}{Mitigation}\small
+Dropout 40\% and feature dropout, weight decay, 43k parameters, no early stopping, a validation period for every
+choice, and a \textbf{look-ahead test}: rebuilding from prices truncated on 28 June 2019 reproduces every earlier input
+exactly (max difference 0).
+\end{block}
+\end{frame}
+
+%---------------------------------------------------------------------------------------------------
+\begin{frame}{Takeaways}
+\begin{enumerate}
+  \item A small transformer with \textbf{standard attention} and one inductive bias (correlated stocks attend to each
+        other) forecasts idiosyncratic returns out of sample: rank IC $\approx0.027$, $t\approx4$. A linear model on
+        the same inputs does not.
+  \item The \textbf{correlation bias} is useful; \textbf{RMT cleaning} of it is not needed for this use.
+  \item From forecast to book, the key is to \textbf{remove factor risk} in the optimiser.
+  \item Market-neutral books earn net Sharpe 0.8--1.7 over 2018--20 with small drawdowns, but two years cannot
+        rank them, nor show that they beat a linear benchmark on P\&L. \textbf{The forecasting result is the robust one.}
+\end{enumerate}
+\end{frame}
+
+\end{document}

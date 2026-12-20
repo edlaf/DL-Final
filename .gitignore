@@ -1,0 +1,15 @@
+# course price file (48 MB, see README) and everything built from it
+data/sp500_prices_with_metadata.parquet
+data/*.zip
+artifacts/data/
+__pycache__/
+.ipynb_checkpoints/
+.DS_Store
+.venv/
+# LaTeX build files
+reports/*.aux
+reports/*.log
+reports/*.out
+reports/*.toc
+reports/*.nav
+reports/*.snm

@@ -1,0 +1,8 @@
+numpy<2.3
+pandas>=2.0
+scipy
+scikit-learn
+torch
+cvxpy
+pyarrow
+matplotlib
