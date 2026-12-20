@@ -1,6 +1,6 @@
 """Daily long-short backtest of a model, of the stack or of the ridge baseline, with a factor-risk penalty.
 
-    python -m dlfinal.backtest [--period val|test] stack pub_idio_1d ... ridge
+    python -m dlfinal.backtest [--period val|test] stack switch pub_idio_1d ... ridge
 
 --period val backtests the validation period (Jan 2015 - Oct 2018) with the same settings: the final book (signal
 and factor penalty) is chosen there, then reported once on the test period (default).
@@ -27,6 +27,7 @@ from functools import lru_cache
 import cvxpy as cp
 import numpy as np
 import pandas as pd
+from scipy import stats
 from sklearn.covariance import LedoitWolf
 from sklearn.linear_model import Ridge
 
@@ -39,6 +40,7 @@ IC, LAMBDA, WMAX, KAPPA, COST, WARM = 0.02, 5.0, 0.02, 10 / 1e4, 10 / 1e4, 5
 PHIS = [0.0, 100.0, 1000.0]
 STACK = list(MEMBERS)                          # stack = sum of the members' z-scores / sqrt(K)
 RIDGE_ALPHAS = (1.0, 10.0, 100.0, 1000.0, 10000.0)
+SWITCH_WINDOW = 20                             # days of realised IC used to pick the member (switch)
 
 
 def zscore(A: pd.DataFrame) -> np.ndarray:
@@ -87,10 +89,42 @@ def ridge_z(days: pd.DatetimeIndex, tickers):
     return zscore(A.reindex(columns=tickers)), 1
 
 
+def switch_z(days: pd.DatetimeIndex, tickers, window: int = SWITCH_WINDOW):
+    """Dynamic selection: each day t, the member with the best mean rank IC over the last `window` days is used.
+
+    Every member is scored against the next-day idio return (common yardstick). The forecast made at t-k is realised
+    at the close of t-k+1 <= t, so the score of day t only uses returns known at the close of t. The selected
+    member's z-score keeps its own horizon scaling sqrt(h)/h; the returned horizon is therefore 1.
+    """
+    data = load_data(Config(), verbose=False)                        # next-day idio returns (data.fwd, h = 1)
+    di = day_index(data, days)
+    ext = np.arange(di.min() - window, di.max() + 1)                 # decision days incl. the scoring window
+    ext_days = data.dates[ext]
+    Z, IC_ = [], []
+    for t in STACK:
+        z, h = model_z(t, ext_days, data.tickers)
+        Z.append(z * np.sqrt(h) / h)
+        ic = []
+        for k, d in enumerate(ext):
+            ok = np.isfinite(z[k]) & np.isfinite(data.fwd[d])
+            ic.append(stats.spearmanr(z[k, ok], data.fwd[d, ok])[0] if ok.sum() >= 20 else np.nan)
+        IC_.append(ic)
+    Z, IC_ = np.stack(Z), np.array(IC_)                              # (M, E, N), (M, E)
+    pos = di - ext[0]                                                # position of each decision day in ext
+    score = np.stack([np.nanmean(IC_[:, p - window: p], 1) for p in pos], 1)   # days p-window .. p-1 only
+    pick = np.nanargmax(score, 0)
+    share = pd.Series(np.array(STACK)[pick]).value_counts(normalize=True).round(2).to_dict()
+    print(f"switch ({window}d): share of days per member {share}", flush=True)
+    out = pd.DataFrame(Z[pick, pos], index=days, columns=data.tickers).reindex(columns=tickers)
+    return out.values, 1
+
+
 def signal_z(tag: str, days: pd.DatetimeIndex, tickers):
-    """(z-scored signal on `days`, horizon) for a model name, 'stack' or 'ridge'."""
+    """(z-scored signal on `days`, horizon) for a model name, 'stack', 'switch' or 'ridge'."""
     if tag == "ridge":
         return ridge_z(days, tickers)
+    if tag == "switch":
+        return switch_z(days, tickers)
     if tag == "stack":
         return sum(np.nan_to_num(model_z(t, days, tickers)[0]) for t in STACK) / np.sqrt(len(STACK)), 1
     return model_z(tag, days, tickers)
@@ -118,83 +152,114 @@ def risk_inputs(rets: pd.DataFrame, betas: np.ndarray, fac: np.ndarray, p: int):
     return np.linalg.cholesky(S + 1e-10 * np.eye(N)), B @ np.linalg.cholesky(F + 1e-12 * np.eye(len(FF_COLS)))
 
 
-def main(tags, period: str = "test"):
-    t0 = time.time()
-    cfg = Config()
-    r = pd.read_parquet(DATA_DIR / "returns.parquet")
-    tickers = list(r.columns)
-    N = len(tickers)
-    start = r.apply(lambda s: s.first_valid_index()).max()               # every name listed
-    rets = r.loc[start:].iloc[1:].fillna(0.0)
-    idio = pd.read_parquet(DATA_DIR / "idio_returns.parquet").reindex(index=rets.index, columns=tickers)
-    sigma = idio.rolling(63, min_periods=40).std().values
-    feats = pd.read_parquet(DATA_DIR / "features.parquet", columns=BETAS)
-    betas = np.stack([feats[b].unstack("ticker").reindex(index=rets.index, columns=tickers).values for b in BETAS], -1)
-    fac = load_ff_daily(cfg)[FF_COLS].reindex(rets.index).fillna(0.0).values
+class Book:
+    """Risk inputs and the convex problem of one backtest period; run() trades a given alpha path."""
 
-    data = load_data(cfg, verbose=False)
-    days = data.dates[data.idx[period]]
-    days = days[days < rets.index[-1]]                                   # the P&L needs day t+1
-    pos = rets.index.searchsorted(days)
-    R_tot, R_idio = rets.values[pos + 1], np.nan_to_num(idio.values[pos + 1])
-    L0, G0 = risk_inputs(rets, betas, fac, pos[0] - 1)                   # close before the test period
-    Ls, Gs = map(np.array, zip(*[risk_inputs(rets, betas, fac, p) for p in pos]))
-    pre_days = rets.index[pos[0] - WARM: pos[0]]
-    print(f"{len(days)} test days, risk inputs ready ({time.time()-t0:.0f}s)", flush=True)
+    def __init__(self, period: str = "test", betas_fn=None):
+        """betas_fn(dates, tickers) -> (D, N, 5) FF5 betas used by the factor penalty (default: rolling 252-day)."""
+        t0 = time.time()
+        cfg = Config()
+        r = pd.read_parquet(DATA_DIR / "returns.parquet")
+        self.tickers = list(r.columns)
+        N = self.N = len(self.tickers)
+        start = r.apply(lambda s: s.first_valid_index()).max()           # every name listed
+        rets = self.rets = r.loc[start:].iloc[1:].fillna(0.0)
+        idio = pd.read_parquet(DATA_DIR / "idio_returns.parquet").reindex(index=rets.index, columns=self.tickers)
+        self.sigma = idio.rolling(63, min_periods=40).std().values
+        if betas_fn is None:
+            feats = pd.read_parquet(DATA_DIR / "features.parquet", columns=BETAS)
+            betas = np.stack([feats[b].unstack("ticker").reindex(index=rets.index, columns=self.tickers).values
+                              for b in BETAS], -1)
+        else:
+            betas = betas_fn(rets.index, self.tickers)
+        fac = load_ff_daily(cfg)[FF_COLS].reindex(rets.index).fillna(0.0).values
 
-    a_p, wp_p, L_p, G_p = cp.Parameter(N), cp.Parameter(N), cp.Parameter((N, N)), cp.Parameter((N, len(FF_COLS)))
-    kappa_p, phi_p = cp.Parameter(nonneg=True), cp.Parameter(nonneg=True)
-    w = cp.Variable(N)
-    objective = (a_p @ w - 0.5 * LAMBDA * cp.sum_squares(L_p.T @ w) - phi_p * cp.sum_squares(G_p.T @ w)
-                 - kappa_p * cp.norm1(w - wp_p))
-    prob = cp.Problem(cp.Maximize(objective), [w >= -WMAX, w <= WMAX, cp.sum(w) == 0, cp.norm1(w) <= 1])
+        data = load_data(cfg, verbose=False)
+        days = data.dates[data.idx[period]]
+        self.days = days[days < rets.index[-1]]                          # the P&L needs day t+1
+        pos = self.pos = rets.index.searchsorted(self.days)
+        self.R_tot, self.R_idio = rets.values[pos + 1], np.nan_to_num(idio.values[pos + 1])
+        self.L0, self.G0 = risk_inputs(rets, betas, fac, pos[0] - 1)     # close before the period
+        self.Ls, self.Gs = map(np.array, zip(*[risk_inputs(rets, betas, fac, p) for p in pos]))
+        self.pre_days = rets.index[pos[0] - WARM: pos[0]]
+        print(f"{period}: {len(self.days)} days, risk inputs ready ({time.time()-t0:.0f}s)", flush=True)
 
-    def solve():
+        self.a_p, self.wp_p = cp.Parameter(N), cp.Parameter(N)
+        self.L_p, self.G_p = cp.Parameter((N, N)), cp.Parameter((N, len(FF_COLS)))
+        self.kappa_p, self.phi_p = cp.Parameter(nonneg=True), cp.Parameter(nonneg=True)
+        self.w = cp.Variable(N)
+        objective = (self.a_p @ self.w - 0.5 * LAMBDA * cp.sum_squares(self.L_p.T @ self.w)
+                     - self.phi_p * cp.sum_squares(self.G_p.T @ self.w) - self.kappa_p * cp.norm1(self.w - self.wp_p))
+        self.prob = cp.Problem(cp.Maximize(objective),
+                               [self.w >= -WMAX, self.w <= WMAX, cp.sum(self.w) == 0, cp.norm1(self.w) <= 1])
+
+    def alpha(self, Z: np.ndarray, h: int, pos: np.ndarray) -> np.ndarray:
+        """Grinold expected return of z-scores Z on rows `pos` of the return index."""
+        return np.nan_to_num(IC * self.sigma[pos] * Z * np.sqrt(h) / h)
+
+    def solve(self):
         for solver in (cp.CLARABEL, cp.SCS):                              # SCS as fallback
             try:
-                prob.solve(solver=solver)
+                self.prob.solve(solver=solver)
             except Exception:                                             # solver / data-formatting failure
                 continue
-            if w.value is not None:
-                return w.value.copy()
+            if self.w.value is not None:
+                return self.w.value.copy()
         return None
 
+    def run(self, A: np.ndarray, A0: np.ndarray, phi: float, kappa: float = KAPPA) -> dict:
+        """Trade the alpha path A (days x N) from the warm-start book of alpha A0; daily series."""
+        N = self.N
+        self.phi_p.value = phi
+        self.a_p.value, self.wp_p.value, self.L_p.value, self.G_p.value = A0, np.zeros(N), self.L0, self.G0
+        self.kappa_p.value = 0.0
+        w_prev = self.solve()                                            # warm start, no trading cost
+        w_prev = np.zeros(N) if w_prev is None else w_prev
+        entry = np.abs(w_prev).sum()
+        self.kappa_p.value = kappa
+        out = {k: [] for k in ("gross", "gross_idio", "turnover", "lev")}
+        n_fail = 0
+        for t in range(len(self.days)):
+            self.a_p.value, self.wp_p.value, self.L_p.value, self.G_p.value = A[t], w_prev, self.Ls[t], self.Gs[t]
+            w_new = self.solve()
+            if w_new is None:                                            # keep the book if both solvers fail
+                w_new, n_fail = w_prev, n_fail + 1
+            out["turnover"].append(np.abs(w_new - w_prev).sum() + (entry if t == 0 else 0.0))
+            out["lev"].append(np.abs(w_new).sum())
+            out["gross"].append(w_new @ self.R_tot[t])
+            out["gross_idio"].append(w_new @ self.R_idio[t])
+            w_prev = w_new
+        out = {k: np.array(v) for k, v in out.items()}
+        out["net"] = out["gross"] - out["turnover"] * COST
+        out["net_idio"] = out["gross_idio"] - out["turnover"] * COST
+        out["failed days"] = n_fail
+        return out
+
+    def summary(self, res: dict) -> dict:
+        ni = res["net_idio"]
+        return {**perf(res["net"], res["gross"], res["turnover"], res["lev"]),
+                "Sharpe idio": ni.mean() / ni.std() * np.sqrt(252), "failed days": res["failed days"]}
+
+
+def main(tags, period: str = "test"):
+    t0 = time.time()
+    book = Book(period)
     rows, daily = [], {}
     for tag in tags:
-        Z, h = signal_z(tag, days, tickers)
-        A = np.nan_to_num(IC * sigma[pos] * Z * np.sqrt(h) / h)
-        Z0, _ = signal_z(tag, pre_days, tickers)
-        A0 = np.nan_to_num(IC * sigma[pos[0] - WARM: pos[0]] * Z0 * np.sqrt(h) / h).mean(0)
+        Z, h = signal_z(tag, book.days, book.tickers)
+        Z0, _ = signal_z(tag, book.pre_days, book.tickers)
+        A = book.alpha(Z, h, book.pos)
+        A0 = book.alpha(Z0, h, np.arange(book.pos[0] - WARM, book.pos[0])).mean(0)
         for phi in PHIS:
-            phi_p.value = phi
-            a_p.value, wp_p.value, L_p.value, G_p.value, kappa_p.value = A0, np.zeros(N), L0, G0, 0.0
-            w_prev = solve()                                             # warm start, no trading cost
-            w_prev = np.zeros(N) if w_prev is None else w_prev
-            entry = np.abs(w_prev).sum()
-            kappa_p.value = KAPPA
-            gross, gross_idio, turnover, lev, n_fail = [], [], [], [], 0
-            for t in range(len(days)):
-                a_p.value, wp_p.value, L_p.value, G_p.value = A[t], w_prev, Ls[t], Gs[t]
-                w_new = solve()
-                if w_new is None:                                        # keep the book if both solvers fail
-                    w_new, n_fail = w_prev, n_fail + 1
-                turnover.append(np.abs(w_new - w_prev).sum() + (entry if t == 0 else 0.0))
-                lev.append(np.abs(w_new).sum())
-                gross.append(w_new @ R_tot[t])
-                gross_idio.append(w_new @ R_idio[t])
-                w_prev = w_new
-            gross, gross_idio, turnover, lev = map(np.array, (gross, gross_idio, turnover, lev))
-            net, net_idio = gross - turnover * COST, gross_idio - turnover * COST
-            daily[f"{tag}|{phi:g}|net"] = net
-            daily[f"{tag}|{phi:g}|gross"] = gross
-            daily[f"{tag}|{phi:g}|turnover"] = turnover
-            rows.append({"model": tag, "phi": phi, **perf(net, gross, turnover, lev),
-                         "Sharpe idio": net_idio.mean() / net_idio.std() * np.sqrt(252), "failed days": n_fail})
+            res = book.run(A, A0, phi)
+            for k in ("net", "gross", "turnover"):
+                daily[f"{tag}|{phi:g}|{k}"] = res[k]
+            rows.append({"model": tag, "phi": phi, **book.summary(res)})
             print(f"done {tag} phi {phi:g}: Sharpe {rows[-1]['Sharpe']:.2f} ({time.time()-t0:.0f}s)", flush=True)
 
     FIG_DIR.mkdir(parents=True, exist_ok=True)
     name = "_".join(tags) + ("" if period == "test" else f"_{period}")
-    pd.DataFrame(daily, index=rets.index[pos + 1]).to_csv(FIG_DIR / f"backtest_daily_{name}.csv")
+    pd.DataFrame(daily, index=book.rets.index[book.pos + 1]).to_csv(FIG_DIR / f"backtest_daily_{name}.csv")
     table = pd.DataFrame(rows)
     table.to_csv(FIG_DIR / f"backtest_{name}.csv", index=False)
     pd.set_option("display.width", 250)

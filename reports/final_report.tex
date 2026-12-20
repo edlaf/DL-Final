@@ -65,24 +65,34 @@ additive attention bias built from the stocks' correlation matrices, cleaned wit
 early stopping. On the November 2018 -- November 2020 test period, the four model variants reach daily rank ICs of
 0.016 to 0.028 ($t$ up to 4.2), against 0.002 for a ridge regression on the same inputs. Turned into a daily
 dollar-neutral long--short book by a factor-penalised mean--variance optimiser with 10 bps costs, the variant
-with the best validation IC (idio, 5 days) earns a net Sharpe ratio of 1.70; the other variants earn 0.8 to 1.3
-and the ridge book 1.6. None of these differences is statistically significant over two years. Ablations show that the
-correlation bias helps, and that RMT filtering of the matrix does not.
+with the best validation IC (idio, 5 days) earns a net Sharpe ratio of 1.70 with rolling betas. A second deep-learning
+component, a 5k-parameter residual transformer that denoises the factor betas of the risk model, forecasts the
+realised betas better than rolling, shrunk and ridge estimates; with it the final book earns a net Sharpe of 1.97
+($+7.1\%$ a year, $-2.0\%$ maximum drawdown). None of the differences between books is statistically significant
+over two years. Ablations show that the correlation bias helps, and that RMT filtering of the matrix does not. We
+also report what did not work: an end-to-end portfolio policy trained on the Sharpe ratio, dynamic model switching
+and execution tuning all fail out of sample, and we analyse why.
 \end{abstract}
 
 \tableofcontents
 
 %=====================================================================================================
 \section{Summary}
-\begin{keybox}{{Main results (test period Nov 2018 -- Nov 2020, never used for training or model choice)}}
+\begin{keybox}{{Main results (test period Nov 2018 -- Nov 2020, never used for training; the choices it informed are listed in the Backtest section)}}
 \begin{itemize}[leftmargin=12pt]
   \item \textbf{Forecasting works out of sample.} Every transformer variant has a significant positive rank IC on
         the next-day idiosyncratic return: 0.028 ($t=4.2$) for the 1-day idio model and 0.027 ($t=4.0$) for the
         stack. A ridge regression on exactly the same inputs has no skill on the test period (IC 0.002, $t=0.2$).
   \item \textbf{Portfolio.} With the factor-risk penalty $\varphi=1000$ and 10 bps costs, the book of the variant
-        with the best validation IC (idio, 5 days) has a net Sharpe of 1.70, $+6.2\%$ a year and a maximum
-        drawdown of $-2.2\%$. The other variants earn Sharpe ratios of 0.76 (normalised idio, 1 day) to 1.29
-        (idio, 1 day).
+        with the best validation IC (idio, 5 days) has a net Sharpe of 1.70 with rolling betas. The other variants
+        earn Sharpe ratios of 0.76 (normalised idio, 1 day) to 1.29 (idio, 1 day).
+  \item \textbf{Risk model.} A small residual transformer forecasts the betas realised over the next quarter better
+        than the rolling 252-day beta (test correlation 0.60 vs 0.57 for the market beta, 0.45 vs 0.41 for RMW) and
+        slightly better than a ridge on the same inputs. The final book (idio 5-day signal, network betas) earns a
+        net Sharpe of 1.97, $+7.1\%$ a year, maximum drawdown $-2.0\%$; on validation, however, the same change
+        lowers the Sharpe (0.79 $\to$ 0.41).
+  \item \textbf{What did not work.} An end-to-end policy network trained on the net Sharpe ratio, a 20-day model
+        switch and a tuned execution layer all lose to the plain optimiser out of sample (Section~\ref{sec:failures}).
   \item \textbf{Honest caveat.} Over two years the standard error of a Sharpe ratio is about 0.9. The ranking of
         books is therefore mostly noise. The ridge book (Sharpe 1.59) shows it: its forecast has no IC on the test
         period, yet its book does well.
@@ -346,6 +356,85 @@ Every test day, at the close, the forecast is turned into a dollar-neutral long-
 The problem is a convex quadratic programme, solved with CLARABEL in cvxpy.
 
 %=====================================================================================================
+\section{Risk model: a deep-learning beta denoiser}
+\label{sec:betas}
+\paragraph{Motivation} The factor penalty is only as good as the betas $B_t$. The rolling 252-day OLS betas are noisy:
+across 2006--2020, their cross-sectional correlation with the betas realised over the next 63 days is 0.48 (market),
+0.30 (SMB), 0.55 (HML), 0.46 (RMW) and 0.44 (CMA), and the slope of realised on estimated betas is 0.47--0.70, so
+the estimates are too dispersed. At $\varphi=1000$ the factor share of the idio 5-day book's daily return is
+already small ($R^2=0.05$, against 0.26 at $\varphi=0$); better betas should remove the rest at a lower cost in alpha.
+
+\paragraph{Target and estimators} The target is the beta realised over the next 63 trading days, $\beta^{\text{post}}_{i,t}$,
+estimated by OLS of excess returns on FF5 over $t+1,\dots,t+63$. Training targets end before 2015. All estimators use
+information up to the close of $t$:
+\begin{itemize}[leftmargin=14pt]
+  \item \textbf{raw}: the rolling 252-day beta used so far;
+  \item \textbf{Vasicek}: $a_k+b_k\hat\beta^{252}$ per factor, fitted by pooled OLS on train (classic shrinkage);
+  \item \textbf{ridge}: per factor, a ridge regression on 36 inputs at date $t$: FF5 betas over 63, 126 and 252
+        days, their OLS standard errors, the sector mean of the 252-day betas, a Dimson market beta (market return of
+        the day and the day before), $R^2$ over 63 and 252 days, total and idio volatility, and dollar volume;
+  \item \textbf{network}: $\hat\beta^{\text{net}}=\hat\beta^{\text{ridge}}+g_\theta$, where $g_\theta$ is the transformer of
+        Section~\ref{sec:model} (time attention over 8 tokens, correlation-biased attention across stocks) with one block, $d=16$,
+        two heads, 5 outputs and 5k parameters, dropout 40\%, Huber loss, no market features. Its output head starts
+        at zero, so training starts from the ridge. The epoch is chosen on the validation accuracy.
+\end{itemize}
+
+\begin{figure}[ht]
+\centering
+\includegraphics[width=\linewidth]{../artifacts/figures/fig_beta_accuracy.png}
+\caption{Cross-sectional correlation between each estimator and the beta realised over the next 63 days, mean over
+days.}
+\label{fig:beta-acc}
+\end{figure}
+
+\begin{table}[ht]
+\centering\small
+\caption{Beta forecasts: mean cross-sectional correlation with the realised next-63-day beta, and RMSE over all
+factors.}
+\label{tab:beta-acc}
+\begin{tabular}{@{}llcccccc@{}}
+\toprule
+Period & Estimator & Market & SMB & HML & RMW & CMA & RMSE\\
+\midrule
+Validation & raw 252-day & 0.501 & 0.323 & 0.648 & 0.565 & 0.550 & 0.719\\
+           & Vasicek     & 0.501 & 0.323 & 0.648 & 0.565 & 0.550 & 0.698\\
+           & ridge       & 0.533 & \textbf{0.369} & \textbf{0.666} & 0.583 & 0.540 & 0.691\\
+           & network     & \textbf{0.534} & 0.365 & \textbf{0.666} & \textbf{0.585} & \textbf{0.543} & \textbf{0.689}\\
+\midrule
+Test       & raw 252-day & 0.565 & 0.323 & 0.680 & 0.414 & 0.404 & 0.750\\
+           & Vasicek     & 0.565 & 0.323 & 0.680 & 0.414 & 0.404 & 0.706\\
+           & ridge       & 0.598 & \textbf{0.361} & 0.719 & 0.443 & 0.441 & 0.696\\
+           & network     & \textbf{0.604} & \textbf{0.361} & \textbf{0.724} & \textbf{0.449} & \textbf{0.448} & \textbf{0.691}\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\paragraph{Results} Most of the gain over the raw beta comes from combining windows and uncertainty measures (the
+ridge); the network adds a small, consistent improvement on top, on validation and on test
+(Table~\ref{tab:beta-acc}). Vasicek shrinkage leaves the correlations unchanged (it is affine) and only corrects the
+dispersion. In the book (idio 5-day signal, $\varphi=1000$), the test net Sharpe is 1.70 with raw betas, 1.17 with
+Vasicek, 1.71 with ridge betas and 1.97 with network betas; the factor share $R^2$ is 0.051, 0.016, 0.041 and
+0.044. On validation the order is different (0.79, 0.71, 0.47, 0.41): better beta forecasts do not translate into a
+reliably higher Sharpe, which over these horizons is dominated by noise. Vasicek, which shrinks every beta towards the
+mean, hedges the most and gives up the most alpha.
+
+\paragraph{Design iterations} The network required three changes (Figure~\ref{fig:overfit-beta}). A first version
+predicted the beta level with the alpha model's setting (3 blocks, $d=32$, market features, feature dropout): it was
+\emph{worse} than the raw beta. Two reasons: the LayerNorm after the input projection discards the scale of the
+betas, which is exactly what must be forecast, and feature dropout erases the input that nearly contains the answer.
+The residual design with richer inputs fixed the level, but a deeper network (5 blocks, $d=48$, 149k parameters)
+was best at epoch 0 and then degraded to 0.38 on validation while its training loss kept falling: what it learns on
+2001--2014 beyond the ridge does not hold after 2014. The 5k-parameter network degrades much less (0.54 $\to$ 0.52)
+and is kept.
+
+\begin{figure}[ht]
+\centering
+\includegraphics[width=0.7\linewidth]{../artifacts/figures/fig_overfit_beta.png}
+\caption{Validation accuracy of three beta networks per epoch, against the ridge and the rolling beta.}
+\label{fig:overfit-beta}
+\end{figure}
+
+%=====================================================================================================
 \section{Backtest}
 \label{sec:backtest}
 \paragraph{Choice of the final book} The factor penalty and the signal are chosen as follows.
@@ -362,6 +451,9 @@ The problem is a convex quadratic programme, solved with CLARABEL in cvxpy.
         of the candidates differ by less than their standard error ($\approx0.6$ over 3.8 years), so that choice was
         noise, and we switched to the IC rule after seeing the test. This member has the lowest test IC of the four
         (0.018) but the best test book, another illustration that IC and Sharpe disagree over two years.
+  \item \textbf{Betas: the estimator with the best validation accuracy}, the residual network
+        (Section~\ref{sec:betas}). With it, the book's \emph{validation} Sharpe is lower than with raw betas (0.41
+        vs 0.79); we keep the choice made on beta accuracy rather than on the noisier Sharpe.
 \end{itemize}
 
 \begin{table}[ht]
@@ -395,7 +487,8 @@ only (different book).}
 \toprule
 Book & Sharpe & CAGR & Sortino & Max DD & Calmar & Vol & Win rate & Turnover\\
 \midrule
-\textbf{idio, 5 days (selected)} & \textbf{1.70} & \textbf{6.2\%} & \textbf{2.55} & $\mathbf{-2.2\%}$ & \textbf{2.84} & \textbf{3.6\%} & \textbf{53.4\%} & \textbf{0.3\%}\\
+\textbf{final: idio 5 days, network betas} & \textbf{1.97} & \textbf{7.1\%} & \textbf{3.12} & $\mathbf{-2.0\%}$ & \textbf{3.61} & \textbf{3.5\%} & \textbf{55.1\%} & \textbf{0.3\%}\\
+idio, 5 days (raw betas) & 1.70 & 6.2\% & 2.55 & $-2.2\%$ & 2.84 & 3.6\% & 53.4\% & 0.3\%\\
 idio, 1 day             & 1.29 & 5.2\% & 1.97 & $-2.9\%$ & 1.80 & 4.0\% & 52.8\% & 0.6\%\\
 normalised idio, 1 day  & 0.76 & 3.2\% & 1.10 & $-5.2\%$ & 0.61 & 4.2\% & 53.0\% & 0.7\%\\
 normalised idio, 5 days & 1.14 & 4.2\% & 1.62 & $-3.0\%$ & 1.40 & 3.6\% & 55.7\% & 0.3\%\\
@@ -412,7 +505,7 @@ market                  & 0.75 & 17.0\% & 0.68 & $-32.3\%$ & 0.53 & 25.0\% & 62.
 \centering
 \includegraphics[width=\linewidth]{../artifacts/figures/fig_equity.png}
 \caption{Cumulative net return of the long--short books ($\varphi=1000$, 10 bps) on the test period. Thick: the
-selected book (best validation IC), with its drawdown below. Shaded: Covid crash.}
+final book (idio 5-day signal, network betas), with its drawdown below. Shaded: Covid crash.}
 \label{fig:equity}
 \end{figure}
 
@@ -423,9 +516,14 @@ selected book (best validation IC), with its drawdown below. Shaded: Covid crash
         the long-only baseline, whose $-30\%$ drawdown is the market's.
   \item \textbf{The differences between books are not significant.} The standard error of an annualised Sharpe
         ratio over $T=2.06$ years is $\sqrt{(1+\mathrm{SR}^2/2)/T}\approx0.8$--$0.9$. The paired $t$-statistic of the
-        daily return difference is $-0.9$ for stack minus ridge and $-0.7$ for idio 1-day minus ridge. Only the
-        books' own Sharpe ratios are distinguishable from zero: the selected idio 5-day book $t\approx2.4$,
-        idio 1-day $1.9$, normalised idio 1-day $1.1$.
+        daily return difference is $-0.9$ for stack minus ridge and $-0.7$ for idio 1-day minus ridge. For the final book it is $0.6$ against the same signal with raw betas and $0.0$
+        against the ridge signal. Only the books' own Sharpe ratios are distinguishable from zero: the final book
+        $t\approx2.8$ (2.1 in 2019, 1.9 in 2020), idio 5-day with raw betas $2.4$, idio 1-day $1.9$.
+  \item \textbf{A few days decide the ranking.} Without its 10 best days, the final book's Sharpe falls from 1.97
+        to 1.20, the ridge book's from 1.58 to 0.70 and the stack's from 1.10 to 0.09. The best 10 days make 45\%
+        of the final book's P\&L and 61--93\% of the others'. Most are in the Covid crash and the November 2020
+        vaccine rally. The ridge forecast, with no IC on test, earns its Sharpe from a slow momentum tilt that paid in
+        2019 (Sharpe 2.2) and from a few such days.
   \item \textbf{IC and Sharpe disagree.} The ridge forecast has no rank IC on the test period, yet its book has one
         of the best Sharpe ratios. A two-year book's Sharpe mixes forecast skill with what the risk model does to
         the position (Ledoit--Wolf covariance, factor penalty, cost), and with luck. The IC isolates the forecast. On
@@ -475,6 +573,68 @@ ridge on the same inputs & 0.0095 & 0.0016 & 1.59 & $-4.1\%$\\
 \end{itemize}
 
 %=====================================================================================================
+\section{What did not work}
+\label{sec:failures}
+\paragraph{An end-to-end portfolio policy} Following Guijarro-Ordonez, Pelger and Zanotti, we let the alpha
+transformer, fed with its inputs and the members' forecasts, output the weights directly: the score is projected on
+the complement of $[1, B_t]$ (exact dollar and factor neutrality) and scaled to $\lVert w\rVert_1=1$, and the loss is
+minus the net Sharpe ratio over 63-day windows. The members' forecasts are in-sample before 2015, so the policy was
+fitted on 2015--2016, its epoch chosen on 2017 -- Oct 2018, and evaluated on test. Four versions
+(Table~\ref{tab:policy}, Figure~\ref{fig:overfit-policy}):
+\begin{itemize}[leftmargin=14pt]
+  \item \textbf{v1} (fine-tune the whole network): the policy has no memory of $w_{t-1}$, rebuilds the book every day
+        and turns over 17\% a day; costs dominate.
+  \item \textbf{v2} (+ Gârleanu--Pedersen partial trading $w_t=(1-\gamma)w_{t-1}+\gamma\hat w_t$): the fit-period
+        Sharpe rises from 0.6 to 1.9 while the selection-period Sharpe falls from 0.55 to $-0.3$.
+  \item \textbf{v3} (+ frozen transformer, no market features, soft-clipped P\&L $\delta\tanh(r/\delta)$ in the loss):
+        no more overfitting to 2015--16, a selection Sharpe of 1.67, above the optimiser's 1.28 on the same window,
+        but 0.09 on test ($-1.2$ in 2019).
+  \item \textbf{v4} (v3 fitted on 2004--2014 with the 1-day members only, whose in-sample IC is close to their
+        validation IC): the selection Sharpe oscillates around zero; $-0.47$ on test.
+\end{itemize}
+The Sharpe loss turns the cross-section into one number per day (504 in 2015--16) instead of one target per stock-day
+(277k for the alpha model), its gradient is dominated by a few extreme days, and the market inputs let the network
+recognise the period. The convex optimiser, with a Ledoit--Wolf covariance, position caps and an explicit cost term,
+is a fixed prior that cannot overfit a regime; with a few independent regimes, learning cannot beat it.
+
+\begin{table}[ht]
+\centering\small
+\caption{End-to-end policy: net Sharpe ratio (10 bps) on the selection window and on test.}
+\label{tab:policy}
+\begin{tabular}{@{}lccc@{}}
+\toprule
+Version & selection & test & turnover/day (test)\\
+\midrule
+v1: whole network fine-tuned & 0.76 & $-0.79$ & 19\%\\
+v2: + partial trading & 0.55 & $-0.01$ & 5\%\\
+v3: frozen, no market features, robust loss & 1.67 & 0.09 & 3\%\\
+v4: v3 fitted on 2004--2014 & 0.38 & $-0.47$ & 5\%\\
+\midrule
+optimiser, idio 5-day signal (no learning) & 1.28 & 1.70 & 0.3\%\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[ht]
+\centering
+\includegraphics[width=0.7\linewidth]{../artifacts/figures/fig_overfit_policy.png}
+\caption{Policy v3 (fitted 2015--16) and v4 (fitted 2004--14): net Sharpe on the fit and selection periods per epoch.}
+\label{fig:overfit-policy}
+\end{figure}
+
+\paragraph{Dynamic model switching} Trading each day the member with the best rank IC over the last 20 days gives a
+validation Sharpe of 1.02 (above every single member) but 0.70 on test, below the stack (1.10). The daily IC has a
+standard deviation near 0.15, so a 20-day mean has an error near 0.034, seven times the gaps between members: the
+choice is noise, and switching adds turnover.
+
+\paragraph{Execution tuning} A grid of 60 books on validation (four members and the stack, EMA smoothing of the
+signal with half-life 0, 2 or 5 days, cost aversion $\kappa$ from 5 to 40 bps) selects the normalised 1-day signal
+with a 5-day EMA and $\kappa=10$ bps (validation Sharpe 1.30). On test it earns 0.41, against 0.76 without
+smoothing. The best of 60 noisy configurations overstates its validation Sharpe, and a smoothed signal reacts late on
+the few extreme days that make the test P\&L. The plain setting ($\kappa$ equal to the realised cost) is the right
+default.
+
+%=====================================================================================================
 \section{Overfitting and limitations}
 \label{sec:limits}
 \begin{itemize}[leftmargin=14pt]
@@ -485,6 +645,8 @@ ridge on the same inputs & 0.0095 & 0.0016 & 1.59 & $-4.1\%$\\
         (validation IC rather than validation Sharpe) was also changed after seeing the test. Epochs and the stack
         are free of test information, but the overall research process is not. The headline numbers
         should be read as optimistic.
+  \item \textbf{Regime drift.} Every model that learns relations from 2001--2014 beyond a linear baseline (the policy,
+        the larger beta networks) loses them after 2014. Only small or residual models survive.
   \item \textbf{One seed.} Every model is trained once (seed 42), and on Apple GPUs training is not bit-reproducible.
         The ablation differences in IC (0.002--0.004) are of the order of seed noise.
   \item \textbf{Survivorship.} The course universe keeps stocks with prices on at least 80\% of 2000--2020 days. A
@@ -495,7 +657,8 @@ ridge on the same inputs & 0.0095 & 0.0016 & 1.59 & $-4.1\%$\\
 \end{itemize}
 
 \paragraph{Mitigation} Dropout (40\%) and feature dropout (20\%), weight decay, a 43k-parameter model for about
-277{,}000 training stock-days, and no early stopping or epoch selection. The factor penalty keeps the forecasts away
+277{,}000 training stock-days, and no early stopping or epoch selection for the alpha models. The beta network is
+residual over a linear estimator, has 5k parameters, and its epoch is chosen on validation. The factor penalty keeps the forecasts away
 from factor exposures. A separate validation period is used for every choice that is made. We also run an explicit
 look-ahead test (\texttt{dlfinal/leakage\_check.py}): the full data set is rebuilt from prices truncated at 28 June
 2019, and every input stamped on or before that date is identical to the full build (maximum difference 0).
@@ -507,9 +670,12 @@ A small transformer with standard attention, plus one inductive bias (correlated
 forecasts next-day idiosyncratic returns out of sample, with a rank IC near 0.027 and $t\approx4$. A linear model on
 the same inputs does not. The bias is useful, and cleaning the correlation matrix with random matrix theory is not
 needed for this use. Translating the forecasts into a profitable book required one thing above all: removing factor
-risk in the optimiser. The resulting market-neutral books earn net Sharpe ratios of 0.8 to 1.7 over 2018--2020 with
-small drawdowns. With two years of test data, however, we cannot rank them, and we cannot claim to beat a linear
-benchmark on portfolio performance. The forecasting result is the robust one.
+risk in the optimiser. A small residual transformer improves the betas the optimiser uses, on top of a strong linear
+estimator, and the final market-neutral book earns a net Sharpe of 1.97 over 2018--2020 with a $-2\%$ maximum
+drawdown. With two years of test data, however, we cannot rank books, and we cannot claim to beat a linear
+benchmark on portfolio performance. The forecasting result is the robust one. The failures are as instructive:
+learning a portfolio policy, or any regime-dependent relation, from a few independent regimes overfits, and a convex
+optimiser is a strong prior that deep learning did not beat here.
 
 \section*{References}
 \small
@@ -523,6 +689,12 @@ benchmark on portfolio performance. The forecasting result is the robust one.
   \item O. Ledoit, M. Wolf (2004). A well-conditioned estimator for large-dimensional covariance matrices.
         \emph{Journal of Multivariate Analysis} 88.
   \item R. Grinold, R. Kahn (2000). \emph{Active Portfolio Management}. McGraw-Hill.
+  \item O. Vasicek (1973). A note on using cross-sectional information in Bayesian estimation of security betas.
+        \emph{Journal of Finance} 28.
+  \item E. Dimson (1979). Risk measurement when shares are subject to infrequent trading. \emph{Journal of
+        Financial Economics} 7.
+  \item N. Gârleanu, L. H. Pedersen (2013). Dynamic trading with predictable returns and transaction costs.
+        \emph{Journal of Finance} 68.
   \item E. Fama, K. French (2015). A five-factor asset pricing model. \emph{Journal of Financial Economics} 116.
 \end{itemize}
 

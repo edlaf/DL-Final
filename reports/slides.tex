@@ -34,7 +34,7 @@
 }
 
 \title{A correlation-aware transformer for idiosyncratic equity returns}
-\subtitle{Random-matrix-filtered attention, stacking, factor-neutral long--short}
+\subtitle{Random-matrix-filtered attention, a deep-learning beta denoiser, factor-neutral long--short}
 \date{Deep Learning in Finance --- Final project}
 
 \begin{document}
@@ -44,18 +44,77 @@
 \end{frame}
 
 %---------------------------------------------------------------------------------------------------
+\begin{frame}{Outline}
+\begin{columns}[T]
+\begin{column}{0.5\textwidth}
+\begin{enumerate}
+  \item Problem, data and protocol
+  \item Inputs and the RMT-cleaned correlation matrix
+  \item The model: a correlation-aware transformer
+  \item Training and the four-member stack
+  \item Forecasting results (rank IC)
+  \item From forecast to portfolio
+\end{enumerate}
+\end{column}
+\begin{column}{0.5\textwidth}
+\begin{enumerate}\setcounter{enumi}{6}
+  \item Risk model: deep-learning beta denoiser
+  \item Backtest of the final book, significance
+  \item Ablations
+  \item What did not work, and why
+  \item Limits and takeaways
+\end{enumerate}
+\end{column}
+\end{columns}
+\vspace{8pt}
+\begin{block}{In one sentence}\small
+A 43k-parameter transformer forecasts idiosyncratic returns out of sample (rank IC $0.028$, $t=4.2$); a 5k-parameter
+residual transformer cleans the factor betas of the risk model; the factor-neutral book earns a net Sharpe of
+$1.97$ on Nov 2018 -- Nov 2020, but two years cannot separate it from simpler books.
+\end{block}
+\end{frame}
+
+%---------------------------------------------------------------------------------------------------
 \begin{frame}{The problem}
 \begin{itemize}
-  \item \textbf{Universe}: the 100 most liquid S\&P 500 names (ranked before Nov 2018), daily data 2000--2020.
-  \item \textbf{Target}: the next-day (and next-week) \textbf{idiosyncratic} return, i.e. the Fama--French 5-factor
-        residual with betas known the day before:
+  \item \textbf{Baseline} (course notebook): FF5 alphas + 21 technical features, ElasticNet / XGBoost / random forest,
+        PyPortfolioOpt maximum-Sharpe long-only book, weekly rebalancing.
+  \item \textbf{Our target}: the next-day (and next-week) \textbf{idiosyncratic} return, the Fama--French
+        five-factor residual with betas known the day before:
         \[ \varepsilon_{i,t} = r_{i,t}-r^f_t-\boldsymbol\beta_{i,t-1}^\top \boldsymbol f_t \]
-  \item This is the return a factor-neutral book earns: we forecast it, not factor exposures.
-  \item \textbf{Splits}: train 2004--2014, validation 2015 -- Oct 2018, test Nov 2018 -- Nov 2020 (the baseline's
-        backtest period, Covid included).
-  \item \textbf{Deep learning}: a transformer whose attention between stocks is guided by their
-        \textbf{random-matrix-cleaned correlation matrix}, followed by a stack of four such models and a
-        factor-penalised mean--variance optimiser.
+        This is the return of a factor-neutral book: we forecast it, not the factors.
+  \item \textbf{Deep learning, two places}:
+        \begin{enumerate}
+          \item \textbf{alpha}: a transformer whose attention between stocks is guided by their
+                \textbf{random-matrix-cleaned correlation matrix} (assignment option 1B, with a graph-like prior);
+          \item \textbf{risk}: a small transformer that \textbf{denoises the factor exposures} used by the optimiser
+                (assignment option 2, applied to the factor part of the covariance).
+        \end{enumerate}
+\end{itemize}
+\end{frame}
+
+%---------------------------------------------------------------------------------------------------
+\begin{frame}{Data, universe and protocol}
+\begin{itemize}
+  \item 100 most liquid S\&P 500 names (dollar volume ranked \emph{before} the test), daily prices 2000--2020, FF5
+        daily factors, GICS sectors.
+\end{itemize}
+\vspace{4pt}
+\centering
+\begin{tikzpicture}[x=6.2mm, y=1mm]
+  \fill[cin] (0,0) rectangle (11,8);   \node[font=\scriptsize] at (5.5,4) {train 2004--2014};
+  \fill[catt] (11,0) rectangle (14.8,8); \node[font=\scriptsize] at (12.9,4) {validation};
+  \fill[cout] (14.8,0) rectangle (16.9,8); \node[font=\scriptsize] at (15.85,4) {test};
+  \foreach \x/\l in {0/2004,11/2015,14.8/{Nov 18},16.9/{Nov 20}} \node[font=\tiny, below] at (\x,0) {\l};
+\end{tikzpicture}
+\vspace{2pt}
+\begin{itemize}\small
+  \item \textbf{Train}: decision dates 2004--2014; a training target never ends after the validation start.
+  \item \textbf{Validation} (Jan 2015 -- Oct 2018): every choice that is made (ridge penalty, signal, beta estimator,
+        epoch of the side models).
+  \item \textbf{Test} (Nov 2018 -- Nov 2020): the baseline notebook's backtest period, Covid crash included. Used to
+        report, with the exceptions listed on the protocol slide.
+  \item Alpha models: \textbf{fixed 20 epochs, last epoch}, one seed: no early stopping on anything.
 \end{itemize}
 \end{frame}
 
@@ -65,20 +124,22 @@
 \begin{column}{0.5\textwidth}
 \textbf{Per stock, 8 tokens} ($t, t-5, \dots, t-35$), 63 features each:
 \begin{itemize}\small
-  \item returns, momentum, moving-average gaps, RSI, MACD, Bollinger
+  \item returns 1d--1y, momentum, moving-average gaps, RSI, MACD, Bollinger
   \item volatility, skewness, kurtosis, Parkinson, overnight / intraday
-  \item liquidity, dividend yield
+  \item liquidity (dollar volume, Amihud), dividend yield
   \item FF5 betas, alpha, $R^2$; idio returns, momentum and volatility
   \item sector-relative returns, correlation-structure features
 \end{itemize}
 Rank-gauss across stocks every day.
 \end{column}
 \begin{column}{0.5\textwidth}
-\textbf{Per date}: 19 market features (market and factor returns, volatility, average correlation, dispersion).\\[6pt]
+\textbf{Per date}: 19 market features (market and factor returns, volatility, average correlation, dispersion),
+standardised on train, clipped at $\pm5$.\\[6pt]
 \textbf{Per pair of stocks}: 63-day correlation matrices of idio and total returns, RMT-filtered.\\[6pt]
 \begin{block}{No look-ahead}\small
-Betas for $\varepsilon_t$ use days $\le t-1$, all windows are trailing, and the universe is ranked before the test.
-A rebuild from prices truncated at a date reproduces every input up to that date (\texttt{leakage\_check}).
+Betas for $\varepsilon_t$ use days $\le t-1$, all windows are trailing, the universe is ranked before the test.
+A rebuild from prices truncated on 28 June 2019 reproduces every input up to that date exactly
+(\texttt{leakage\_check}, max difference 0).
 \end{block}
 \end{column}
 \end{columns}
@@ -94,7 +155,7 @@ For independent series, the eigenvalues fill the Marchenko--Pastur support
 \[ \lambda\le\lambda_+=\bigl(1+\sqrt{N/T}\bigr)^2\approx 5.1 .\]
 \textbf{Clipping}: keep the eigenvalues above $\lambda_+$ (market, sectors), replace the others by their mean,
 restore the unit diagonal.\\[4pt]
-Each date is filtered on its own (no look-ahead). Only a handful of eigenvalues survive.
+Each date is filtered on its own (no look-ahead). Only a handful of eigenvalues survive (5 of 100 on 31 March 2020).
 \end{column}
 \begin{column}{0.58\textwidth}
 \includegraphics[width=\linewidth]{../artifacts/figures/fig_rmt.png}
@@ -124,57 +185,90 @@ Each date is filtered on its own (no look-ahead). Only a handful of eigenvalues 
 Scores of head $h$ between stocks $i \ne j$:
 \[ s^{(h)}_{ij}=\frac{q_i\cdot k_j}{\sqrt{d_k}}+\beta_{h,1}\tilde C^{\text{idio}}_{ij}+\beta_{h,2}\tilde C^{\text{tot}}_{ij}\]
 \begin{itemize}
-  \item like a relative-position bias, where the ``distance'' is the filtered correlation
+  \item like a relative-position bias, where the ``distance'' is the filtered correlation: a soft graph
   \item $\beta$ learned per head: look at peers ($\beta>0$), at unrelated names ($\beta<0$), or ignore it
   \item $d=32$, 4 heads, 3 blocks, \textbf{43k parameters}
-  \item dropout 40\%, feature dropout 20\%
+  \item dropout 40\%, feature dropout 20\%, pre-LayerNorm
 \end{itemize}
 \end{column}
 \end{columns}
 \end{frame}
 
 %---------------------------------------------------------------------------------------------------
+\begin{frame}{What the correlation bias learns}
+\centering
+\includegraphics[width=0.95\linewidth]{../artifacts/figures/fig_beta.png}\\[4pt]
+\begin{itemize}\small
+  \item Every head of every member learns $\beta\approx0.8$--$1.25>0$ for both matrices: each head attends more to
+        the stocks that are correlated with the one being forecast.
+  \item No head learns to ignore the prior ($\beta\approx0$) or to invert it ($\beta<0$): the correlation graph is
+        a useful neighbourhood for a stock's idiosyncratic return.
+\end{itemize}
+\end{frame}
+
+%---------------------------------------------------------------------------------------------------
 \begin{frame}{Training}
 \begin{itemize}
-  \item \textbf{Loss}: Huber on the standardised target, plus a \textbf{factor-neutrality penalty} during the first
-        half of training:
+  \item \textbf{Loss}: Huber on the standardised target (robust to the fat tails of daily returns), plus a
+        \textbf{factor-neutrality penalty} during the first half of training:
         \[ \mathcal L = \mathrm{Huber}(\hat y,y)+\lambda_e\,\overline{\operatorname{corr}_i(\hat y,\beta^{(k)})^2},
            \qquad \lambda_e: 1\to0 \text{ (cosine) by epoch 10} \]
-        This keeps the network from first learning the cheapest signal, the factor exposures.
-  \item AdamW, learning rate $10^{-3}$, warm-up + cosine decay, batches of 16 dates, \textbf{20 epochs, no early stopping}:
-        the last epoch is used, so nothing is selected on the test period.
-  \item \textbf{Stack}: 4 members with the same architecture and training, which differ in the target:
+        It keeps the network from first learning the cheapest signal, the factor exposures.
+  \item AdamW $(0.9, 0.95)$, weight decay 0.05, learning rate $10^{-3}$, 5\% warm-up then cosine decay, batches
+        of 16 dates.
+  \item \textbf{20 epochs, no early stopping}: the last epoch is used.
+  \item \textbf{Stack}: 4 members, same architecture and training, different target:
         \begin{itemize}
           \item idio or \emph{normalised} idio (divided by the day's mean $|\varepsilon|$: every date weighs the same)
           \item horizon 1 day or 5 days
         \end{itemize}
-        Combined with fixed weights: $z^{\text{stack}}=\sum_m z^{(m)}/\sqrt4$.
+        Fixed weights, nothing fitted: $z^{\text{stack}}=\sum_m z^{(m)}/\sqrt4$.
+\end{itemize}
+\end{frame}
+
+%---------------------------------------------------------------------------------------------------
+\begin{frame}{Training curves}
+\centering
+\includegraphics[width=0.95\linewidth]{../artifacts/figures/fig_training.png}\\[4pt]
+\begin{itemize}\small
+  \item While the factor penalty is on (shaded), the IC stays near zero: the network is prevented from
+        loading on factor exposures.
+  \item When the penalty fades, validation and test IC jump to 0.02--0.03 and stay flat: no sign of late
+        overfitting, which is why the last epoch can be used without early stopping.
 \end{itemize}
 \end{frame}
 
 %---------------------------------------------------------------------------------------------------
 \begin{frame}{Forecasting: rank IC}
 \begin{columns}[c]
-\begin{column}{0.46\textwidth}
+\begin{column}{0.55\textwidth}
 \small
-\begin{tabular}{@{}lcc@{}}
+\begin{tabular}{@{}lcccc@{}}
 \toprule
-Daily rank IC (last epoch) & Val & Test\\
+ & \multicolumn{2}{c}{Validation} & \multicolumn{2}{c}{Test}\\
+\cmidrule(lr){2-3}\cmidrule(lr){4-5}
+Daily rank IC & own $h$ & 1 day & 1 day & $t$\\
 \midrule
-idio, 1 day & 0.023 & \textbf{0.028}\\
-idio, 5 days$^*$ & 0.020 & 0.016\\
-normalised, 1 day & 0.023 & 0.024\\
-normalised, 5 days$^*$ & 0.019 & 0.020\\
-\textbf{stack} & 0.023 & 0.027\\
+idio, 1 day & 0.023 & 0.023 & \textbf{0.028} & 4.2\\
+idio, 5 days & \textbf{0.034} & 0.020 & 0.016 & 2.6\\
+normalised, 1 day & 0.023 & 0.023 & 0.024 & 3.6\\
+normalised, 5 days & 0.033 & 0.019 & 0.020 & 3.1\\
+\textbf{stack} & --- & 0.023 & 0.027 & 4.0\\
 \midrule
-ridge, same inputs & 0.010 & 0.002\\
+ridge, same inputs & --- & 0.010 & 0.002 & 0.2\\
 \bottomrule
 \end{tabular}\\[3pt]
-{\scriptsize $^*$scored on the next-day return. Test $t$-stats 2.6--4.2 (Newey--West); ridge $t=0.2$.}
+{\scriptsize $t$: Newey--West. ``1 day'': scored on the next-day idio return.}
 \end{column}
-\begin{column}{0.54\textwidth}
-\includegraphics[width=\linewidth]{../artifacts/figures/fig_training.png}\\
-{\scriptsize IC is near zero while the factor penalty is on (grey), then jumps.}
+\begin{column}{0.45\textwidth}
+\small
+\begin{itemize}
+  \item \textbf{Every member predicts out of sample}; ranks right on 55--58\% of test days.
+  \item \textbf{The linear model on the same inputs does not} (IC 0.002, $t=0.2$): the transformer's gain is
+        the history and the peers, not the features.
+  \item Validation and test agree for the 1-day members; the idio 5-day member is best on validation and weakest
+        on test.
+\end{itemize}
 \end{column}
 \end{columns}
 \end{frame}
@@ -186,53 +280,231 @@ Each day at the close, a dollar-neutral book held over the next day:
 \[ \max_w\ a^\top w-\tfrac{\lambda}{2}w^\top\Sigma w-\varphi\,w^\top BFB^\top w-\kappa\lVert w-w_{t-1}\rVert_1
    \quad |w_i|\le2\%,\ \textstyle\sum w_i=0,\ \lVert w\rVert_1\le1 \]
 \begin{itemize}
-  \item $a_i=\mathrm{IC}\cdot\sigma_i\cdot z_i$ (Grinold, IC $=0.02$, trailing idio vol)
+  \item $a_i=\mathrm{IC}\cdot\sigma_i\cdot z_i$ (Grinold, IC $=0.02$, trailing idio vol, $\sqrt h/h$ for 5-day signals)
   \item $\Sigma$: Ledoit--Wolf, 252 days, $\lambda=5$
-  \item $w^\top BFB^\top w$: variance of the book's FF5 factor return; $\varphi\in\{0,100,1000\}$
+  \item $w^\top BFB^\top w$: variance of the book's FF5 factor return, $B$ = stock betas, $F$ = factor covariance
+        (252 days); $\varphi\in\{0,100,1000\}$
   \item $\kappa=10$ bps in the optimiser, 10 bps realised per unit of turnover
-  \item warm start: the book starts invested (cost-free solution on the day before the test, entry charged)
+  \item warm start: the book starts invested (cost-free solution on the day before the period, entry charged)
+  \item convex QP, CLARABEL (SCS fallback); no failed day
 \end{itemize}
+\vspace{4pt}
+\begin{block}{Why $B$ matters}\small
+The factor penalty is only as good as the betas $B$. With noisy betas the book keeps factor risk it does not
+see, and gives up alpha to hedge exposures that are not there. $\Rightarrow$ second deep-learning component.
+\end{block}
 \end{frame}
 
 %---------------------------------------------------------------------------------------------------
-\begin{frame}{Backtest (Nov 2018 -- Nov 2020, net of costs)}
+\begin{frame}{Risk model: the betas are noisy}
 \begin{columns}[T]
-\begin{column}{0.6\textwidth}
+\begin{column}{0.5\textwidth}
 \small
-\textbf{Choice}: $\varphi=1000$ as a factor-neutral mandate (fixed after seeing that $\varphi=0$ fails on test),
-signal = member with the best \textbf{validation IC}: idio, 5 days (rule changed after seeing test; the
-validation-Sharpe rule picked norm.\ idio 1d, 0.76).\\[4pt]
-\begin{tabular}{@{}lccc@{}}
+\textbf{Rolling 252-day beta vs beta realised over the next 63 days} (cross-section, 2006--2020):\\[3pt]
+\begin{tabular}{@{}lcc@{}}
 \toprule
-Test, $\varphi=1000$, 10 bps & Sharpe & CAGR & Max DD\\
+Factor & corr & slope realised $\sim$ estimated\\
 \midrule
-\textbf{selected (idio 5d)} & \textbf{1.70} & \textbf{6.2\%} & $\mathbf{-2.2\%}$\\
-idio, 1 day & 1.29 & 5.2\% & $-2.9\%$\\
-norm. idio, 1 day & 0.76 & 3.2\% & $-5.2\%$\\
-norm. idio, 5 days & 1.14 & 4.2\% & $-3.0\%$\\
-stack & 1.10 & 4.5\% & $-3.3\%$\\
-ridge & 1.59 & 7.0\% & $-4.1\%$\\
-\midrule
-course baseline (long-only) & 0.48 & 9.2\% & $-29.5\%$\\
+Market & 0.48 & 0.67\\
+SMB & 0.30 & 0.47\\
+HML & 0.55 & 0.70\\
+RMW & 0.46 & 0.61\\
+CMA & 0.44 & 0.61\\
 \bottomrule
-\end{tabular}
+\end{tabular}\\[3pt]
+Low correlation, and slopes $<1$: the estimates are too dispersed (estimation noise).
 \end{column}
-\begin{column}{0.4\textwidth}
+\begin{column}{0.5\textwidth}
 \small
+\textbf{Factor share of the book's daily return} (test, regression on FF5):\\[3pt]
+\begin{tabular}{@{}lc@{}}
+\toprule
+Book & $R^2$ factors\\
+\midrule
+idio 5-day, $\varphi=0$ & 0.26\\
+idio 5-day, $\varphi=1000$ & 0.05\\
+\bottomrule
+\end{tabular}\\[6pt]
+The penalty removes most factor risk; better betas should remove the rest at a lower cost in alpha.\\[4pt]
+\textbf{Target for a denoiser}: the beta realised over the next 63 days, $\beta^{\text{post}}_{i,t}$ = OLS on days
+$t+1..t+63$ (training targets end before 2015).
+\end{column}
+\end{columns}
+\end{frame}
+
+%---------------------------------------------------------------------------------------------------
+\begin{frame}{The beta denoiser}
+\begin{columns}[c]
+\begin{column}{0.52\textwidth}
+\small
+\textbf{Inputs} per stock, 8 tokens over 40 days, 36 features: FF5 betas over 63 / 126 / 252 days, their
+\textbf{standard errors}, \textbf{sector-mean} betas, Dimson market beta, $R^2$ (63, 252), volatility, idio vol,
+dollar volume. Correlation matrices for the stock attention.\\[4pt]
+\textbf{Residual design}:
+\[ \hat\beta^{\text{net}}_{i,t}=\underbrace{\hat\beta^{\text{ridge}}_{i,t}}_{\text{linear, 36 inputs}}
+   +\ g_\theta(\text{history}, \text{peers}) \]
+the head of $g_\theta$ starts at zero, so training starts from the ridge.\\[4pt]
+Same transformer block (time + correlation-biased stock attention), \textbf{1 block, $d=16$, 5k parameters},
+dropout 40\%, Huber loss, 5 outputs. No market features. Epoch chosen on validation accuracy.
+\end{column}
+\begin{column}{0.48\textwidth}
+\small
+\textbf{Baselines}
 \begin{itemize}
-  \item all books profitable net, drawdowns $-2$ to $-5\%$, turnover 0.3--1\%/day
-  \item Sharpe s.e.\ over 2 years $\approx 0.9$: \textbf{no book is significantly better} (stack $-$ ridge: $t=-0.9$)
-  \item ridge: no IC on test, good Sharpe $\Rightarrow$ Sharpe $\ne$ skill
-  \item $\varphi=0$: drawdowns of 6--13\% in the Covid crash
+  \item rolling 252-day beta (what the optimiser used)
+  \item Vasicek shrinkage $a+b\,\hat\beta$, fitted per factor on train
+  \item ridge on the same 36 inputs (date $t$ only)
+\end{itemize}
+\vspace{4pt}
+\textbf{Design iterations} (next slide but one):
+\begin{itemize}
+  \item v1: network on the beta level, 43k params, market features: \emph{worse than raw}
+  \item v3: residual + rich inputs, 149k params: ties the ridge at epoch 0, then degrades
+  \item \textbf{v4: residual, 5k params}: best on validation, kept
 \end{itemize}
 \end{column}
 \end{columns}
 \end{frame}
 
 %---------------------------------------------------------------------------------------------------
-\begin{frame}{Equity curve}
+\begin{frame}{Beta denoiser: accuracy}
 \centering
-\IfFileExists{../artifacts/figures/fig_equity.png}{\includegraphics[width=0.92\linewidth]{../artifacts/figures/fig_equity.png}}{\fbox{\parbox[c][5cm][c]{0.8\linewidth}{\centering equity curve: pending backtest}}}
+\includegraphics[width=0.95\linewidth]{../artifacts/figures/fig_beta_accuracy.png}\\[2pt]
+\small
+\begin{tabular}{@{}lcccc@{}}
+\toprule
+Test: corr with realised beta / RMSE & Market & HML & RMW & RMSE\\
+\midrule
+rolling 252-day & 0.565 & 0.680 & 0.414 & 0.750\\
+ridge, 36 inputs & 0.598 & 0.719 & 0.443 & 0.696\\
+\textbf{transformer (residual)} & \textbf{0.604} & \textbf{0.724} & \textbf{0.449} & \textbf{0.691}\\
+\bottomrule
+\end{tabular}\\[2pt]
+{\scriptsize Most of the gain over the raw beta comes from combining windows (ridge); the network adds a small,
+consistent improvement on top. Vasicek leaves correlations unchanged (affine) and only fixes the dispersion.}
+\end{frame}
+
+%---------------------------------------------------------------------------------------------------
+\begin{frame}{Beta denoiser: why the small network wins}
+\begin{columns}[c]
+\begin{column}{0.56\textwidth}
+\includegraphics[width=\linewidth]{../artifacts/figures/fig_overfit_beta.png}
+\end{column}
+\begin{column}{0.44\textwidth}
+\small
+\begin{itemize}
+  \item Every network is best at epoch 0--1 on validation, then degrades while its training loss keeps falling:
+        what it learns on 2001--2014 beyond the ridge does not hold after 2014 (regime drift).
+  \item \textbf{v1} (level, LayerNorm on the inputs, feature dropout, market features) loses the beta's scale and
+        can recognise the period: worst.
+  \item \textbf{Bigger is worse}: 149k parameters fall to 0.38, 5k parameters stay near the ridge (0.52--0.54).
+  \item Hence: residual over a strong linear model, few parameters, epoch chosen on validation.
+\end{itemize}
+\end{column}
+\end{columns}
+\end{frame}
+
+%---------------------------------------------------------------------------------------------------
+\begin{frame}{Choosing the final book (protocol, in full transparency)}
+\small
+\begin{columns}[T]
+\begin{column}{0.48\textwidth}
+\textbf{Validation backtest}, net Sharpe, 10 bps:\\[3pt]
+\begin{tabular}{@{}lccc@{}}
+\toprule
+Signal & $\varphi=0$ & $100$ & $1000$\\
+\midrule
+idio, 1 day & 0.63 & 0.73 & 0.86\\
+idio, 5 days & 1.03 & 0.84 & 0.79\\
+normalised, 1 day & 1.07 & 1.01 & 0.94\\
+normalised, 5 days & 0.88 & 0.80 & 0.75\\
+stack & 0.91 & 0.95 & 0.92\\
+ridge (in-sample choice) & 1.69 & 1.55 & 1.46\\
+\bottomrule
+\end{tabular}\\[3pt]
+{\scriptsize Differences are below one standard error ($\approx0.6$ over 3.8 years).}
+\end{column}
+\begin{column}{0.52\textwidth}
+\begin{enumerate}
+  \item \textbf{Factor penalty} $\varphi=1000$: a factor-neutral mandate for an idio forecast. Fixed \emph{after}
+        seeing that $\varphi=0$ fails on test (validation alone prefers $\varphi=0$).
+  \item \textbf{Signal}: member with the best validation IC (idio, 5 days). Rule set after seeing the test (the
+        validation-Sharpe rule picked normalised 1-day: test 0.76).
+  \item \textbf{Betas}: estimator with the best validation accuracy (the network). With it, the
+        \emph{validation} Sharpe of the book is lower (0.41 vs 0.79 with raw betas).
+\end{enumerate}
+Read the headline as optimistic.
+\end{column}
+\end{columns}
+\end{frame}
+
+%---------------------------------------------------------------------------------------------------
+\begin{frame}{Backtest: Nov 2018 -- Nov 2020, net of 10 bps, $\varphi=1000$}
+\small
+\centering
+{\footnotesize\setlength{\tabcolsep}{3.5pt}
+\begin{tabular}{@{}lcccccccc@{}}
+\toprule
+Book & Sharpe & CAGR & Sortino & Max DD & Calmar & Vol & Win & Turnover\\
+\midrule
+\textbf{final: idio 5d + network betas} & \textbf{1.97} & \textbf{7.1\%} & \textbf{3.12} & $\mathbf{-2.0\%}$ & \textbf{3.61} & \textbf{3.5\%} & \textbf{55.1\%} & \textbf{0.3\%}\\
+idio 5d, raw betas & 1.70 & 6.2\% & 2.55 & $-2.2\%$ & 2.84 & 3.6\% & 53.4\% & 0.3\%\\
+idio 5d, ridge betas & 1.71 & 6.3\% & --- & $-2.3\%$ & --- & --- & --- & 0.3\%\\
+idio, 1 day & 1.29 & 5.2\% & 1.97 & $-2.9\%$ & 1.80 & 4.0\% & 52.8\% & 0.6\%\\
+normalised, 1 day & 0.76 & 3.2\% & 1.10 & $-5.2\%$ & 0.61 & 4.2\% & 53.0\% & 0.7\%\\
+normalised, 5 days & 1.14 & 4.2\% & 1.62 & $-3.0\%$ & 1.40 & 3.6\% & 55.7\% & 0.3\%\\
+stack & 1.10 & 4.5\% & 1.74 & $-3.3\%$ & 1.38 & 4.1\% & 52.6\% & 1.0\%\\
+ridge signal & 1.59 & 7.0\% & 2.44 & $-4.1\%$ & 1.71 & 4.3\% & 53.9\% & 0.7\%\\
+\midrule
+course baseline (long-only, weekly) & 0.48 & 9.2\% & 0.36 & $-29.5\%$ & 0.31 & 23.2\% & 58.3\% & 12.4\%/wk\\
+market & 0.75 & 17.0\% & 0.68 & $-32.3\%$ & 0.53 & 25.0\% & 62.0\% & ---\\
+\bottomrule
+\end{tabular}}\\[6pt]
+\begin{itemize}
+  \item All long--short books are profitable net, with $-2$ to $-5\%$ drawdowns and a market-neutral profile:
+        a different product from the long-only baseline, whose drawdown is the market's.
+  \item Factor share of the final book's return: $R^2=0.044$ (raw betas 0.051).
+\end{itemize}
+\end{frame}
+
+%---------------------------------------------------------------------------------------------------
+\begin{frame}{Equity curves}
+\centering
+\includegraphics[width=0.92\linewidth]{../artifacts/figures/fig_equity.png}
+\end{frame}
+
+%---------------------------------------------------------------------------------------------------
+\begin{frame}{Is it significant? Where does the P\&L come from?}
+\begin{columns}[T]
+\begin{column}{0.5\textwidth}
+\small
+\textbf{Significance} (519 days, 2.06 years)
+\begin{itemize}
+  \item Sharpe s.e.\ $\approx\sqrt{(1+\mathrm{SR}^2/2)/T}\approx0.8$--$1.0$
+  \item final book alone: $t=2.8$ (2019: 2.1, 2020: 1.9)
+  \item paired $t$ of daily differences: final $-$ raw betas $0.6$; final $-$ ridge signal $0.0$;
+        stack $-$ ridge $-0.9$
+  \item \textbf{No book is significantly better than another.} The IC (519 cross-sections) is the reliable
+        measure of skill.
+\end{itemize}
+\end{column}
+\begin{column}{0.5\textwidth}
+\small
+\textbf{Concentration}: net Sharpe without the best days\\[3pt]
+\begin{tabular}{@{}lccc@{}}
+\toprule
+Book & all & $-5$ days & $-10$ days\\
+\midrule
+final & 1.97 & 1.53 & 1.20\\
+ridge signal & 1.58 & 1.11 & 0.70\\
+idio, 1 day & 1.29 & 0.76 & 0.36\\
+stack & 1.10 & 0.51 & 0.09\\
+\bottomrule
+\end{tabular}\\[3pt]
+A few days (Covid crash, Nov 2020 vaccine rally) decide the ranking: the best 10 days make 45\% of the final book's P\&L, 61--93\% of the others'.
+The ridge forecast has no IC on test: its book rides a slow momentum tilt (2019 Sharpe 2.2).
+\end{column}
+\end{columns}
 \end{frame}
 
 %---------------------------------------------------------------------------------------------------
@@ -249,16 +521,91 @@ no RMT filter & 0.026 & 0.027 & 1.69\\
 no correlation bias & 0.020 & 0.027 & 0.84\\
 ridge, same inputs & 0.010 & 0.002 & 1.59\\
 \bottomrule
+\end{tabular}\\[6pt]
+\begin{tabular}{@{}lcc@{}}
+\toprule
+Risk model (idio 5d book) & Sharpe test & $R^2$ factors\\
+\midrule
+raw 252-day betas & 1.70 & 0.051\\
+Vasicek & 1.17 & 0.016\\
+ridge betas & 1.71 & 0.041\\
+network betas & 1.97 & 0.044\\
+\bottomrule
 \end{tabular}
 \end{column}
 \begin{column}{0.42\textwidth}
 \small
 \begin{itemize}
-  \item \textbf{The bias helps}: validation IC $-15\%$ and Sharpe $1.29\to0.84$ without it
-  \item \textbf{RMT filtering does not}: the bias is a smooth prior, averaged over 100 stocks before the softmax.
-        The noise only hurts when the matrix is inverted.
-  \item learned $\beta\approx 0.8$--$1.25$, all $>0$: every head attends more to correlated peers
+  \item \textbf{The bias helps}: validation IC $-15\%$ and Sharpe $1.29\to0.84$ without it.
+  \item \textbf{RMT filtering does not}: the bias is a smooth prior averaged over 100 stocks before the softmax;
+        the noise only hurts when the matrix is inverted.
+  \item \textbf{Betas}: better accuracy $\neq$ higher Sharpe on validation; Vasicek hedges most but gives up alpha.
 \end{itemize}
+\end{column}
+\end{columns}
+\end{frame}
+
+%---------------------------------------------------------------------------------------------------
+\begin{frame}{What did not work (1): an end-to-end portfolio policy}
+\begin{columns}[c]
+\begin{column}{0.5\textwidth}
+\small
+Same transformer, inputs + the members' forecasts, output = weights (projected on $[1,B]^\perp$, $\lVert w\rVert_1=1$),
+loss $=-$Sharpe net of costs (Deep Learning Statistical Arbitrage style).\\[3pt]
+\begin{tabular}{@{}lcc@{}}
+\toprule
+Version & select & test\\
+\midrule
+v1 full fine-tune & 0.76 & $-0.79$\\
+v2 + partial trading $\gamma$ & 0.55 & $-0.01$\\
+v3 frozen, no market, robust loss & 1.67 & 0.09\\
+v4 = v3 fitted on 2004--14 & 0.38 & $-0.47$\\
+\midrule
+optimiser (no learning) & 1.28 & 1.70\\
+\bottomrule
+\end{tabular}
+\end{column}
+\begin{column}{0.5\textwidth}
+\includegraphics[width=\linewidth]{../artifacts/figures/fig_overfit_policy.png}\\
+\scriptsize
+v1: no memory of $w_{t-1}$, 17\%/day turnover. v2: fit Sharpe $0.6\to1.9$, selection $0.55\to-0.3$.
+v3 generalises to 2017--18 but not to 2019. The Sharpe loss gives one number per day (504 in 2015--16) instead of
+one per stock-day, and is driven by a few extreme days.
+\end{column}
+\end{columns}
+\end{frame}
+
+%---------------------------------------------------------------------------------------------------
+\begin{frame}{What did not work (2): model switching and execution tuning}
+\begin{columns}[T]
+\begin{column}{0.5\textwidth}
+\small
+\textbf{Switch}: each day, trade the member with the best IC over the last 20 days.\\[3pt]
+\begin{tabular}{@{}lcc@{}}
+\toprule
+$\varphi=1000$ & validation & test\\
+\midrule
+switch & 1.02 & 0.70\\
+stack & 0.92 & 1.10\\
+\bottomrule
+\end{tabular}\\[3pt]
+The daily IC has s.d.\ $\approx0.15$: a 20-day mean has an error of $\approx0.034$, seven times the gaps between
+members. The choice is noise, and switching adds turnover.
+\end{column}
+\begin{column}{0.5\textwidth}
+\small
+\textbf{Execution grid} on validation: EMA smoothing of the signal (half-life 0 / 2 / 5 days) $\times$ cost aversion
+$\kappa$ (5--40 bps), 60 books.\\[3pt]
+\begin{tabular}{@{}lcc@{}}
+\toprule
+ & validation & test\\
+\midrule
+best of 60 (norm.\ 1d, 5d EMA) & 1.30 & 0.41\\
+no smoothing, $\kappa=10$ bps & 0.94 & 0.76\\
+\bottomrule
+\end{tabular}\\[3pt]
+Winner's curse over 60 configurations, and a smoothed signal reacts late on the extreme days that make the test
+P\&L. The plain setting ($\kappa$ = realised cost) is the right default.
 \end{column}
 \end{columns}
 \end{frame}
@@ -268,16 +615,18 @@ ridge, same inputs & 0.010 & 0.002 & 1.59\\
 \begin{itemize}
   \item \textbf{Short test}: 2 years, one regime break (Covid); Sharpe standard error $\approx0.9$.
   \item \textbf{Research process saw the test}: architecture iterations, the $\varphi=1000$ mandate and the
-        signal-selection rule. Epochs and stack are free of it. Read the headline as optimistic.
+        signal-selection rule. Epochs and stack weights are free of it. Read the headline as optimistic.
+  \item \textbf{Regime drift}: every model that learns \emph{relations} from 2001--2014 (policy, beta denoiser) loses
+        them after 2014; only small or residual models survive.
   \item \textbf{One seed}; ablation IC differences are of the order of seed noise.
   \item \textbf{Survivorship}: the course universe needs 80\% price coverage over 2000--2020.
-  \item \textbf{Costs}: flat 10 bps, no impact or borrow cost (books trade little).
+  \item \textbf{Costs}: flat 10 bps, no impact or borrow cost (the books trade 0.3--1\% a day).
 \end{itemize}
 \vspace{4pt}
 \begin{block}{Mitigation}\small
-Dropout 40\% and feature dropout, weight decay, 43k parameters, no early stopping, a validation period for every
-choice, and a \textbf{look-ahead test}: rebuilding from prices truncated on 28 June 2019 reproduces every earlier input
-exactly (max difference 0).
+Dropout 40\% and feature dropout, weight decay, small models (5k--43k parameters), no early stopping for the
+alpha, a validation period for every choice, residual design over linear baselines, and a \textbf{look-ahead test}:
+rebuilding from prices truncated on 28 June 2019 reproduces every earlier input exactly.
 \end{block}
 \end{frame}
 
@@ -288,9 +637,12 @@ exactly (max difference 0).
         other) forecasts idiosyncratic returns out of sample: rank IC $\approx0.027$, $t\approx4$. A linear model on
         the same inputs does not.
   \item The \textbf{correlation bias} is useful; \textbf{RMT cleaning} of it is not needed for this use.
-  \item From forecast to book, the key is to \textbf{remove factor risk} in the optimiser.
-  \item Market-neutral books earn net Sharpe 0.8--1.7 over 2018--20 with small drawdowns, but two years cannot
-        rank them, nor show that they beat a linear benchmark on P\&L. \textbf{The forecasting result is the robust one.}
+  \item From forecast to book, the key is to \textbf{remove factor risk}; a small \textbf{residual transformer}
+        improves the betas the optimiser uses, on top of a strong linear estimator.
+  \item The final market-neutral book earns a net \textbf{Sharpe of 1.97} (7.1\%/yr, $-2.0\%$ max drawdown) over
+        2018--20, but two years cannot rank books: \textbf{the forecasting result is the robust one.}
+  \item \textbf{Failure modes}: learning portfolio policies or regime-dependent relations from a few independent
+        regimes overfits; a convex optimiser is a strong prior that deep learning did not beat here.
 \end{enumerate}
 \end{frame}
 

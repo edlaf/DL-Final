@@ -60,7 +60,7 @@ class Block(nn.Module):
 class AlphaTransformer(nn.Module):
     """(features, correlations, market features, sectors) of one date -> forecast for every stock."""
 
-    def __init__(self, cfg: Config, n_feat: int, n_market: int, n_sectors: int):
+    def __init__(self, cfg: Config, n_feat: int, n_market: int, n_sectors: int, n_out: int = 1):
         super().__init__()
         d = cfg.d_model
         self.cfg = cfg
@@ -71,10 +71,12 @@ class AlphaTransformer(nn.Module):
         self.market = nn.Sequential(nn.Linear(n_market, d), nn.GELU(), nn.Linear(d, d))
         self.in_drop = nn.Dropout(cfg.dropout)
         self.blocks = nn.ModuleList([Block(cfg) for _ in range(cfg.n_blocks)])
-        self.head = nn.Sequential(nn.LayerNorm(d), nn.Linear(d, 1))
+        self.n_out = n_out
+        self.head = nn.Sequential(nn.LayerNorm(d), nn.Linear(d, n_out))
 
     def forward(self, X, corr, mkt, sector):
-        """X (B, N, L, F) features, corr (B, 2, N, N), mkt (B, G), sector (N,) -> (B, N) forecast."""
+        """X (B, N, L, F) features, corr (B, 2, N, N), mkt (B, G), sector (N,) -> (B, N) forecast
+        ((B, N, n_out) if n_out > 1)."""
         B, N, L, Fd = X.shape
         if self.training and self.cfg.feat_dropout > 0:                  # drop whole features per stock
             keep = (torch.rand(B, N, 1, Fd, device=X.device) > self.cfg.feat_dropout).float()
@@ -85,4 +87,5 @@ class AlphaTransformer(nn.Module):
         x = self.in_drop(x)
         for blk in self.blocks:
             x = blk(x, C)
-        return self.head(x[:, :, -1])[..., 0]                            # decision-date token
+        out = self.head(x[:, :, -1])                                     # decision-date token
+        return out[..., 0] if self.n_out == 1 else out

@@ -21,6 +21,9 @@ The report is in `reports/final_report.pdf` and the slides are in `reports/slide
 | `dlfinal/model.py` | the transformer (standard multi-head softmax attention + correlation bias) |
 | `dlfinal/train.py` | training (Huber + factor-neutrality penalty), rank-IC evaluation |
 | `dlfinal/backtest.py` | factor-penalised long-short backtest, stack, ridge baseline |
+| `dlfinal/betas.py` | risk model: residual transformer that denoises the FF5 betas; final book |
+| `dlfinal/policy.py` | side study: end-to-end portfolio policy trained on the net Sharpe ratio |
+| `dlfinal/execution.py` | side study: alpha smoothing and cost-aversion grid, chosen on validation |
 | `dlfinal/figures.py` | report figures |
 | `checkpoints/` | trained weights (last epoch) and per-epoch validation / test IC |
 | `artifacts/figures/` | backtest results (csv) and figures |
@@ -42,6 +45,11 @@ python -m dlfinal.backtest --period val stack pub_idio_1d pub_idio_5d pub_xs_1d 
 python -m dlfinal.backtest stack ridge                              # test period
 python -m dlfinal.backtest pub_idio_1d pub_idio_5d pub_xs_1d pub_xs_5d
 python -m dlfinal.backtest abl_nofilter_1d abl_nobias_1d
+python -m dlfinal.betas                                             # beta denoiser: train, accuracy, books
+python -m dlfinal.betas final                                       # final book: idio 5-day signal + network betas
+python -m dlfinal.policy val; python -m dlfinal.policy train        # side study: end-to-end policy (negative)
+python -m dlfinal.backtest --period val switch; python -m dlfinal.backtest switch   # side study: model switch
+python -m dlfinal.execution                                         # side study: execution grid (negative)
 python -m dlfinal.figures
 ```
 
@@ -49,8 +57,13 @@ python -m dlfinal.figures
 
 * **Forecasts.** Daily rank IC on the next-day idio return: 0.028 (t = 4.2) for the idio 1-day model, 0.027
   (t = 4.0) for the stack. A ridge regression on the same inputs gets 0.002.
-* **Book** (factor penalty phi = 1000, 10 bps). The member with the best validation IC (idio, 5 days) has a net
-  Sharpe of 1.70. The other variants range from 0.76 to 1.29, and the ridge book gets 1.59. Over two
+* **Risk model.** A 5k-parameter residual transformer forecasts the betas realised over the next quarter better
+  than the rolling 252-day beta, Vasicek shrinkage and a ridge on the same inputs.
+* **Book** (factor penalty phi = 1000, 10 bps). Final book, idio 5-day signal with the network betas: net Sharpe 1.97,
+  +7.1% a year, max drawdown -2.0%. With rolling betas the same signal gets 1.70; the other variants range from 0.76
+  to 1.29, and the ridge book gets 1.59.
+* **What did not work.** An end-to-end portfolio policy trained on the Sharpe ratio, a 20-day model switch and an
+  execution grid all lose to the plain optimiser out of sample (report, section "What did not work"). Over two
   years, none of these differences is statistically significant.
 
 See the report for the full tables, ablations and limitations.

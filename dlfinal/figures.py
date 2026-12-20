@@ -14,10 +14,12 @@ from .rmt import mp_edge, rmt_filter
 
 # fixed categorical order (entity -> colour never changes between figures)
 COL = {"stack": "#1F4E79", "pub_idio_1d": "#257DE0", "pub_idio_5d": "#00A07F", "pub_xs_1d": "#F47230",
-       "pub_xs_5d": "#6A4CE2", "ridge": "#8C8C8C", "abl_nofilter_1d": "#C23B5E", "abl_nobias_1d": "#B8860B"}
+       "pub_xs_5d": "#6A4CE2", "ridge": "#8C8C8C", "abl_nofilter_1d": "#C23B5E", "abl_nobias_1d": "#B8860B",
+       "final": "#111111"}
 LAB = {"stack": "Stack (4 members)", "pub_idio_1d": "idio, 1 day", "pub_idio_5d": "idio, 5 days",
        "pub_xs_1d": "normalised idio, 1 day", "pub_xs_5d": "normalised idio, 5 days", "ridge": "Ridge baseline",
-       "abl_nofilter_1d": "no RMT filter (1 day)", "abl_nobias_1d": "no correlation bias (1 day)"}
+       "abl_nofilter_1d": "no RMT filter (1 day)", "abl_nobias_1d": "no correlation bias (1 day)",
+       "final": "final: idio 5 days + network betas"}
 plt.rcParams.update({"font.size": 9, "axes.spines.top": False, "axes.spines.right": False, "axes.grid": True,
                      "grid.color": "#E6E6E6", "grid.linewidth": 0.6, "axes.edgecolor": "#555555",
                      "legend.frameon": False, "savefig.dpi": 200, "savefig.bbox": "tight"})
@@ -74,15 +76,15 @@ def load_daily() -> pd.DataFrame:
     return d.loc[:, ~d.columns.duplicated()]
 
 
-def fig_equity(phi=1000, tags=("pub_idio_1d", "pub_idio_5d", "pub_xs_5d", "stack", "ridge", "pub_xs_1d"),
-               selected="pub_idio_5d"):
+def fig_equity(phi=1000, tags=("pub_idio_1d", "pub_idio_5d", "pub_xs_5d", "stack", "ridge", "pub_xs_1d", "final"),
+               selected="final"):
     d = load_daily()
     tags = [t for t in tags if f"{t}|{phi:g}|net" in d.columns]
     fig, ax = plt.subplots(2, 1, figsize=(10, 5.2), sharex=True, gridspec_kw={"height_ratios": [3, 1.1]})
     for t in tags:
         eq = (1 + d[f"{t}|{phi:g}|net"]).cumprod()
         lw = 2.4 if t == selected else 1.1
-        lab = LAB.get(t, t) + (" (selected: best validation IC)" if t == selected else "")
+        lab = LAB.get(t, t)
         ax[0].plot(eq.index, (eq - 1) * 100, color=COL.get(t, "#999999"), lw=lw, label=lab, alpha=1 if t == selected else 0.8)
         if t == selected:
             ax[1].fill_between(eq.index, (eq / eq.cummax() - 1) * 100, 0, color=COL[t], alpha=0.35, lw=0)
@@ -92,7 +94,7 @@ def fig_equity(phi=1000, tags=("pub_idio_1d", "pub_idio_5d", "pub_xs_5d", "stack
     ax[0].set_ylabel("cumulative net return (%)")
     ax[0].set_title(f"Long-short book, factor penalty phi = {phi}, net of 10 bps, warm start", loc="left")
     ax[0].legend(loc="upper left", fontsize=8)
-    ax[1].set_ylabel("drawdown of the\nselected book (%)")
+    ax[1].set_ylabel("drawdown of the\nfinal book (%)")
     fig.savefig(FIG_DIR / "fig_equity.png"); plt.close(fig)
 
 
@@ -117,8 +119,59 @@ def fig_beta():
     fig.savefig(FIG_DIR / "fig_beta.png"); plt.close(fig)
 
 
+def fig_overfit():
+    """Validation curves of the side studies: the beta denoiser (three sizes) and the portfolio policy."""
+    fig, a0 = plt.subplots(figsize=(6.2, 3.4))
+    fig2, a1 = plt.subplots(figsize=(6.2, 3.4))
+    ax = [a0, a1]
+    runs = [("beta_net_v1", "v1: level, 3 blocks d=32, market feats", "#C23B5E"),
+            ("beta_net_rich", "v3: residual, 5 blocks d=48 (149k params)", "#6A4CE2"),
+            ("beta_net_small", "v4: residual, 1 block d=16 (5k params)", "#00A07F")]
+    for tag, lab, c in runs:
+        h = pd.read_csv(CKPT_DIR / f"{tag}_history.csv")
+        ax[0].plot(h["epoch"], h["val mean corr"], color=c, lw=1.6, marker="o", ms=3, label=lab)
+    acc = pd.read_csv(FIG_DIR / "betas_accuracy.csv").set_index(["period", "estimator"])
+    cols = [c for c in acc.columns if c.startswith("corr")]
+    for est, ls in (("linear", "--"), ("raw", ":")):
+        ax[0].axhline(acc.loc[("val", est), cols].mean(), color="#555555", ls=ls, lw=1,
+                      label=("ridge, same 36 inputs" if est == "linear" else "rolling 252-day beta"))
+    ax[0].set_xlabel("epoch"); ax[0].set_ylabel("validation: mean corr with realised beta")
+    ax[0].set_title("Beta denoiser: validation accuracy per epoch", loc="left"); ax[0].legend(fontsize=7)
+    for tag, lab, c in (("policy_val", "policy fitted 2015-16", "#F47230"),
+                        ("policy_train", "policy fitted 2004-14", "#257DE0")):
+        h = pd.read_csv(CKPT_DIR / f"{tag}_history.csv")
+        h = h[h["epoch"] >= 0]
+        ax[1].plot(h["epoch"], h["Sharpe fit"], color=c, lw=1.2, ls="--", label=f"{lab}: fit period")
+        ax[1].plot(h["epoch"], h["Sharpe select"], color=c, lw=1.8, label=f"{lab}: selection period")
+    ax[1].axhline(0, color="#555555", lw=0.8)
+    ax[1].set_xlabel("epoch"); ax[1].set_ylabel("net Sharpe")
+    ax[1].set_title("End-to-end policy: fit vs selection Sharpe", loc="left"); ax[1].legend(fontsize=7)
+    fig.savefig(FIG_DIR / "fig_overfit_beta.png"); plt.close(fig)
+    fig2.savefig(FIG_DIR / "fig_overfit_policy.png"); plt.close(fig2)
+
+
+def fig_beta_accuracy():
+    acc = pd.read_csv(FIG_DIR / "betas_accuracy.csv")
+    cols = [c for c in acc.columns if c.startswith("corr")]
+    ests = [("raw", "rolling 252-day", "#8C8C8C"), ("vasicek", "Vasicek shrinkage", "#B8860B"),
+            ("linear", "ridge (36 inputs)", "#257DE0"), ("network", "transformer (residual)", "#00A07F")]
+    fig, ax = plt.subplots(1, 2, figsize=(11, 3.2), sharey=True)
+    for a, period in zip(ax, ("val", "test")):
+        x = np.arange(len(cols))
+        for k, (e, lab, c) in enumerate(ests):
+            v = acc[(acc["period"] == period) & (acc["estimator"] == e)][cols].values[0]
+            a.bar(x + (k - 1.5) * 0.2, v, 0.19, color=c, label=lab)
+        a.set_xticks(x, [c.replace("corr ", "") for c in cols])
+        a.set_title({"val": "Validation 2015-2018", "test": "Test Nov 2018 - Nov 2020"}[period], loc="left")
+    ax[0].set_ylabel("corr with realised next-63-day beta"); ax[0].legend(fontsize=7, loc="upper left")
+    ax[0].set_ylim(0, 0.8)
+    fig.savefig(FIG_DIR / "fig_beta_accuracy.png"); plt.close(fig)
+
+
 if __name__ == "__main__":
     FIG_DIR.mkdir(parents=True, exist_ok=True)
+    fig_overfit()
+    fig_beta_accuracy()
     fig_rmt()
     fig_training()
     fig_beta()
