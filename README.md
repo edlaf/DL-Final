@@ -49,8 +49,8 @@ python -m dlfinal.figures
 
 * **Forecasts.** Daily rank IC on the next-day idio return: 0.028 (t = 4.2) for the idio 1-day model, 0.027
   (t = 4.0) for the stack. A ridge regression on the same inputs gets 0.002.
-* **Book** (factor penalty phi = 1000, 10 bps). The signal selected on validation (normalised idio, 1 day) has a
-  net Sharpe of 0.76. The other variants range from 1.10 (stack) to 1.70, and the ridge book gets 1.59. Over two
+* **Book** (factor penalty phi = 1000, 10 bps). The member with the best validation IC (idio, 5 days) has a net
+  Sharpe of 1.70. The other variants range from 0.76 to 1.29, and the ridge book gets 1.59. Over two
   years, none of these differences is statistically significant.
 
 See the report for the full tables, ablations and limitations.

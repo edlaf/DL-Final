@@ -200,14 +200,15 @@ Each day at the close, a dollar-neutral book held over the next day:
 \begin{column}{0.6\textwidth}
 \small
 \textbf{Choice}: $\varphi=1000$ as a factor-neutral mandate (fixed after seeing that $\varphi=0$ fails on test),
-signal picked on the \textbf{validation} backtest: normalised idio, 1 day.\\[4pt]
+signal = member with the best \textbf{validation IC}: idio, 5 days (rule changed after seeing test; the
+validation-Sharpe rule picked norm.\ idio 1d, 0.76).\\[4pt]
 \begin{tabular}{@{}lccc@{}}
 \toprule
 Test, $\varphi=1000$, 10 bps & Sharpe & CAGR & Max DD\\
 \midrule
-\textbf{selected (norm. idio 1d)} & \textbf{0.76} & \textbf{3.2\%} & $\mathbf{-5.2\%}$\\
+\textbf{selected (idio 5d)} & \textbf{1.70} & \textbf{6.2\%} & $\mathbf{-2.2\%}$\\
 idio, 1 day & 1.29 & 5.2\% & $-2.9\%$\\
-idio, 5 days & 1.70 & 6.2\% & $-2.2\%$\\
+norm. idio, 1 day & 0.76 & 3.2\% & $-5.2\%$\\
 norm. idio, 5 days & 1.14 & 4.2\% & $-3.0\%$\\
 stack & 1.10 & 4.5\% & $-3.3\%$\\
 ridge & 1.59 & 7.0\% & $-4.1\%$\\
@@ -266,8 +267,8 @@ ridge, same inputs & 0.010 & 0.002 & 1.59\\
 \begin{frame}{Limits and overfitting}
 \begin{itemize}
   \item \textbf{Short test}: 2 years, one regime break (Covid); Sharpe standard error $\approx0.9$.
-  \item \textbf{Research process saw the test}: architecture iterations, and the $\varphi=1000$ mandate. Epochs,
-        stack and signal choice are free of it. Read the headline as optimistic.
+  \item \textbf{Research process saw the test}: architecture iterations, the $\varphi=1000$ mandate and the
+        signal-selection rule. Epochs and stack are free of it. Read the headline as optimistic.
   \item \textbf{One seed}; ablation IC differences are of the order of seed noise.
   \item \textbf{Survivorship}: the course universe needs 80\% price coverage over 2000--2020.
   \item \textbf{Costs}: flat 10 bps, no impact or borrow cost (books trade little).

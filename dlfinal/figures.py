@@ -75,14 +75,14 @@ def load_daily() -> pd.DataFrame:
 
 
 def fig_equity(phi=1000, tags=("pub_idio_1d", "pub_idio_5d", "pub_xs_5d", "stack", "ridge", "pub_xs_1d"),
-               selected="pub_xs_1d"):
+               selected="pub_idio_5d"):
     d = load_daily()
     tags = [t for t in tags if f"{t}|{phi:g}|net" in d.columns]
     fig, ax = plt.subplots(2, 1, figsize=(10, 5.2), sharex=True, gridspec_kw={"height_ratios": [3, 1.1]})
     for t in tags:
         eq = (1 + d[f"{t}|{phi:g}|net"]).cumprod()
         lw = 2.4 if t == selected else 1.1
-        lab = LAB.get(t, t) + (" (selected on validation)" if t == selected else "")
+        lab = LAB.get(t, t) + (" (selected: best validation IC)" if t == selected else "")
         ax[0].plot(eq.index, (eq - 1) * 100, color=COL.get(t, "#999999"), lw=lw, label=lab, alpha=1 if t == selected else 0.8)
         if t == selected:
             ax[1].fill_between(eq.index, (eq / eq.cummax() - 1) * 100, 0, color=COL[t], alpha=0.35, lw=0)

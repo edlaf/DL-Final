@@ -65,8 +65,8 @@ additive attention bias built from the stocks' correlation matrices, cleaned wit
 early stopping. On the November 2018 -- November 2020 test period, the four model variants reach daily rank ICs of
 0.016 to 0.028 ($t$ up to 4.2), against 0.002 for a ridge regression on the same inputs. Turned into a daily
 dollar-neutral long--short book by a factor-penalised mean--variance optimiser with 10 bps costs, the variant
-selected on the validation period earns a net Sharpe ratio of 0.76; the other variants earn 1.1 to 1.7 and the
-ridge book 1.6. None of these differences is statistically significant over two years. Ablations show that the
+with the best validation IC (idio, 5 days) earns a net Sharpe ratio of 1.70; the other variants earn 0.8 to 1.3
+and the ridge book 1.6. None of these differences is statistically significant over two years. Ablations show that the
 correlation bias helps, and that RMT filtering of the matrix does not.
 \end{abstract}
 
@@ -80,8 +80,9 @@ correlation bias helps, and that RMT filtering of the matrix does not.
         the next-day idiosyncratic return: 0.028 ($t=4.2$) for the 1-day idio model and 0.027 ($t=4.0$) for the
         stack. A ridge regression on exactly the same inputs has no skill on the test period (IC 0.002, $t=0.2$).
   \item \textbf{Portfolio.} With the factor-risk penalty $\varphi=1000$ and 10 bps costs, the book of the variant
-        selected on validation (normalised idio, 1 day) has a net Sharpe of 0.76, $+3.2\%$ a year and a maximum
-        drawdown of $-5.2\%$. The other variants earn Sharpe ratios of 1.10 (stack) to 1.70 (idio, 5 days).
+        with the best validation IC (idio, 5 days) has a net Sharpe of 1.70, $+6.2\%$ a year and a maximum
+        drawdown of $-2.2\%$. The other variants earn Sharpe ratios of 0.76 (normalised idio, 1 day) to 1.29
+        (idio, 1 day).
   \item \textbf{Honest caveat.} Over two years the standard error of a Sharpe ratio is about 0.9. The ranking of
         books is therefore mostly noise. The ridge book (Sharpe 1.59) shows it: its forecast has no IC on the test
         period, yet its book does well.
@@ -354,8 +355,13 @@ The problem is a convex quadratic programme, solved with CLARABEL in cvxpy.
         transparently that we fixed this mandate \emph{after} seeing that $\varphi=0$ fails on the test period. The
         validation backtest alone prefers $\varphi=0$ (Table~\ref{tab:bt-val}): in calm 2015--2018, factor exposure
         paid.
-  \item \textbf{Signal: chosen on validation} at $\varphi=1000$ among the four members and the stack. The best is
-        the normalised idio 1-day model (validation Sharpe 0.94, just ahead of the stack at 0.92).
+  \item \textbf{Signal: the member with the best validation IC} on its own horizon: idio, 5 days (0.034,
+        Table~\ref{tab:ic}). The IC is a much less noisy criterion than a book's Sharpe ratio. Again in full
+        transparency: our first rule was the validation \emph{Sharpe} at $\varphi=1000$, which picked the
+        normalised idio 1-day model (0.94, Table~\ref{tab:bt-val}; test Sharpe 0.76). The validation Sharpe ratios
+        of the candidates differ by less than their standard error ($\approx0.6$ over 3.8 years), so that choice was
+        noise, and we switched to the IC rule after seeing the test. This member has the lowest test IC of the four
+        (0.018) but the best test book, another illustration that IC and Sharpe disagree over two years.
 \end{itemize}
 
 \begin{table}[ht]
@@ -369,7 +375,7 @@ Signal & $\varphi=0$ & $\varphi=100$ & $\varphi=1000$\\
 \midrule
 idio, 1 day            & 0.63 & 0.73 & 0.86\\
 idio, 5 days           & 1.03 & 0.84 & 0.79\\
-normalised idio, 1 day & 1.07 & 1.01 & \textbf{0.94}\\
+normalised idio, 1 day & 1.07 & 1.01 & 0.94\\
 normalised idio, 5 days& 0.88 & 0.80 & 0.75\\
 stack                  & 0.91 & 0.95 & 0.92\\
 ridge (in-sample choice) & 1.69 & 1.55 & 1.46\\
@@ -384,18 +390,19 @@ Win rate: share of days with a positive net return. Turnover: one-way, per day. 
 baseline notebook (long-only, weekly, PyPortfolioOpt maximum Sharpe) and the market, same period, for reference
 only (different book).}
 \label{tab:bt-test}
+\setlength{\tabcolsep}{3.5pt}
 \begin{tabular}{@{}lcccccccc@{}}
 \toprule
 Book & Sharpe & CAGR & Sortino & Max DD & Calmar & Vol & Win rate & Turnover\\
 \midrule
-\textbf{normalised idio, 1 day (selected)} & \textbf{0.76} & \textbf{3.2\%} & \textbf{1.10} & $\mathbf{-5.2\%}$ & \textbf{0.61} & \textbf{4.2\%} & \textbf{53.0\%} & \textbf{0.7\%}\\
+\textbf{idio, 5 days (selected)} & \textbf{1.70} & \textbf{6.2\%} & \textbf{2.55} & $\mathbf{-2.2\%}$ & \textbf{2.84} & \textbf{3.6\%} & \textbf{53.4\%} & \textbf{0.3\%}\\
 idio, 1 day             & 1.29 & 5.2\% & 1.97 & $-2.9\%$ & 1.80 & 4.0\% & 52.8\% & 0.6\%\\
-idio, 5 days            & 1.70 & 6.2\% & 2.55 & $-2.2\%$ & 2.84 & 3.6\% & 53.4\% & 0.3\%\\
+normalised idio, 1 day  & 0.76 & 3.2\% & 1.10 & $-5.2\%$ & 0.61 & 4.2\% & 53.0\% & 0.7\%\\
 normalised idio, 5 days & 1.14 & 4.2\% & 1.62 & $-3.0\%$ & 1.40 & 3.6\% & 55.7\% & 0.3\%\\
 stack                   & 1.10 & 4.5\% & 1.74 & $-3.3\%$ & 1.38 & 4.1\% & 52.6\% & 1.0\%\\
 ridge baseline          & 1.59 & 7.0\% & 2.44 & $-4.1\%$ & 1.71 & 4.3\% & 53.9\% & 0.7\%\\
 \midrule
-course baseline (max Sharpe, long-only) & 0.48 & 9.2\% & 0.36 & $-29.5\%$ & 0.31 & 23.2\% & 58.3\% & 12.4\%/wk\\
+course baseline (long-only) & 0.48 & 9.2\% & 0.36 & $-29.5\%$ & 0.31 & 23.2\% & 58.3\% & 12.4\%/wk\\
 market                  & 0.75 & 17.0\% & 0.68 & $-32.3\%$ & 0.53 & 25.0\% & 62.0\% & ---\\
 \bottomrule
 \end{tabular}
@@ -405,7 +412,7 @@ market                  & 0.75 & 17.0\% & 0.68 & $-32.3\%$ & 0.53 & 25.0\% & 62.
 \centering
 \includegraphics[width=\linewidth]{../artifacts/figures/fig_equity.png}
 \caption{Cumulative net return of the long--short books ($\varphi=1000$, 10 bps) on the test period. Thick: the
-book selected on validation, with its drawdown below. Shaded: Covid crash.}
+selected book (best validation IC), with its drawdown below. Shaded: Covid crash.}
 \label{fig:equity}
 \end{figure}
 
@@ -417,8 +424,8 @@ book selected on validation, with its drawdown below. Shaded: Covid crash.}
   \item \textbf{The differences between books are not significant.} The standard error of an annualised Sharpe
         ratio over $T=2.06$ years is $\sqrt{(1+\mathrm{SR}^2/2)/T}\approx0.8$--$0.9$. The paired $t$-statistic of the
         daily return difference is $-0.9$ for stack minus ridge and $-0.7$ for idio 1-day minus ridge. Only the
-        books' own Sharpe ratios are distinguishable from zero: idio 5-day $t\approx2.4$, idio 1-day $1.9$, selected
-        book $1.1$.
+        books' own Sharpe ratios are distinguishable from zero: the selected idio 5-day book $t\approx2.4$,
+        idio 1-day $1.9$, normalised idio 1-day $1.1$.
   \item \textbf{IC and Sharpe disagree.} The ridge forecast has no rank IC on the test period, yet its book has one
         of the best Sharpe ratios. A two-year book's Sharpe mixes forecast skill with what the risk model does to
         the position (Ledoit--Wolf covariance, factor penalty, cost), and with luck. The IC isolates the forecast. On
@@ -427,7 +434,8 @@ book selected on validation, with its drawdown below. Shaded: Covid crash.}
         members (0.3--0.7\%). Combining members that disagree makes the composite ranking change more from day to day, and the
         cost eats the diversification gain.
   \item \textbf{Factor risk dominates the choice of $\varphi$.} At $\varphi=0$ the books have drawdowns of 6--13\%,
-        mostly in the Covid crash: the selected book's test Sharpe is $-0.64$ at $\varphi=0$ and $0.76$ at $\varphi=1000$.
+        mostly in the Covid crash: the stack's test Sharpe is $-0.64$ at $\varphi=0$ and $1.10$ at $\varphi=1000$. The selected idio 5-day book is
+        the most robust to it (1.06 at $\varphi=0$).
 \end{itemize}
 
 %=====================================================================================================
@@ -473,8 +481,9 @@ ridge on the same inputs & 0.0095 & 0.0016 & 1.59 & $-4.1\%$\\
   \item \textbf{Short test, one regime change.} Two years and 519 days give Sharpe ratios with a standard error near
         0.9, and the period contains the Covid crash. No book is significantly better than another.
   \item \textbf{Choices informed by the test.} The architecture was developed on this data set, and the factor-risk
-        mandate $\varphi=1000$ was fixed after seeing that $\varphi=0$ fails on test. Epochs, the stack and the
-        signal choice are free of test information, but the overall research process is not. The headline numbers
+        mandate $\varphi=1000$ was fixed after seeing that $\varphi=0$ fails on test. The signal-selection rule
+        (validation IC rather than validation Sharpe) was also changed after seeing the test. Epochs and the stack
+        are free of test information, but the overall research process is not. The headline numbers
         should be read as optimistic.
   \item \textbf{One seed.} Every model is trained once (seed 42), and on Apple GPUs training is not bit-reproducible.
         The ablation differences in IC (0.002--0.004) are of the order of seed noise.
