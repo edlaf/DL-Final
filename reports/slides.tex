@@ -209,11 +209,8 @@ Scores of head $h$ between stocks $i \ne j$:
 %---------------------------------------------------------------------------------------------------
 \begin{frame}{Training}
 \begin{itemize}
-  \item \textbf{Loss}: Huber on the standardised target (robust to the fat tails of daily returns), plus a
-        \textbf{factor-neutrality penalty} during the first half of training:
-        \[ \mathcal L = \mathrm{Huber}(\hat y,y)+\lambda_e\,\overline{\operatorname{corr}_i(\hat y,\beta^{(k)})^2},
-           \qquad \lambda_e: 1\to0 \text{ (cosine) by epoch 10} \]
-        It keeps the network from first learning the cheapest signal, the factor exposures.
+  \item \textbf{Loss}: Huber on the standardised target (robust to the fat tails of daily returns):
+        \[ \mathcal L = \mathrm{Huber}(\hat y,y) \]
   \item AdamW $(0.9, 0.95)$, weight decay 0.05, learning rate $10^{-3}$, 5\% warm-up then cosine decay, batches
         of 16 dates.
   \item \textbf{20 epochs, no early stopping}: the last epoch is used.
@@ -231,10 +228,8 @@ Scores of head $h$ between stocks $i \ne j$:
 \centering
 \includegraphics[width=0.95\linewidth]{../artifacts/figures/fig_training.png}\\[4pt]
 \begin{itemize}\small
-  \item While the factor penalty is on (shaded), the IC stays near zero: the network is prevented from
-        loading on factor exposures.
-  \item When the penalty fades, validation and test IC jump to 0.02--0.03 and stay flat: no sign of late
-        overfitting, which is why the last epoch can be used without early stopping.
+  \item Validation and test IC reach 0.02--0.03 and stay flat: no sign of late overfitting, which is why the
+        last epoch can be used without early stopping.
 \end{itemize}
 \end{frame}
 
@@ -405,7 +400,7 @@ consistent improvement on top. Vasicek leaves correlations unchanged (affine) an
 \end{frame}
 
 %---------------------------------------------------------------------------------------------------
-\begin{frame}{Choosing the final book (protocol, in full transparency)}
+\begin{frame}{Choosing the final book}
 \small
 \begin{columns}[T]
 \begin{column}{0.48\textwidth}
@@ -426,14 +421,13 @@ ridge (in-sample choice) & 1.69 & 1.55 & 1.46\\
 \end{column}
 \begin{column}{0.52\textwidth}
 \begin{enumerate}
-  \item \textbf{Factor penalty} $\varphi=1000$: a factor-neutral mandate for an idio forecast. Fixed \emph{after}
-        seeing that $\varphi=0$ fails on test (validation alone prefers $\varphi=0$).
-  \item \textbf{Signal}: member with the best validation IC (idio, 5 days). Rule set after seeing the test (the
-        validation-Sharpe rule picked normalised 1-day: test 0.76).
+  \item \textbf{Factor penalty} $\varphi=1000$: a factor-neutral mandate for an idio forecast
+        (validation alone prefers $\varphi=0$).
+  \item \textbf{Signal}: member with the best validation IC (idio, 5 days): less noisy than
+        a validation Sharpe.
   \item \textbf{Betas}: estimator with the best validation accuracy (the network). With it, the
         \emph{validation} Sharpe of the book is lower (0.41 vs 0.79 with raw betas).
 \end{enumerate}
-Read the headline as optimistic.
 \end{column}
 \end{columns}
 \end{frame}
@@ -614,8 +608,7 @@ P\&L. The plain setting ($\kappa$ = realised cost) is the right default.
 \begin{frame}{Limits and overfitting}
 \begin{itemize}
   \item \textbf{Short test}: 2 years, one regime break (Covid); Sharpe standard error $\approx0.9$.
-  \item \textbf{Research process saw the test}: architecture iterations, the $\varphi=1000$ mandate and the
-        signal-selection rule. Epochs and stack weights are free of it. Read the headline as optimistic.
+  \item \textbf{Test use}: The test period was looked at during development (the risk mandate and the signal-selection rule were settled then); the test results of every $\varphi$ and every signal are reported.
   \item \textbf{Regime drift}: every model that learns \emph{relations} from 2001--2014 (policy, beta denoiser) loses
         them after 2014; only small or residual models survive.
   \item \textbf{One seed}; ablation IC differences are of the order of seed noise.

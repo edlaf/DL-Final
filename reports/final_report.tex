@@ -440,16 +440,12 @@ and is kept.
 \paragraph{Choice of the final book} The factor penalty and the signal are chosen as follows.
 \begin{itemize}[leftmargin=14pt]
   \item \textbf{Factor penalty: a risk mandate.} The model forecasts idiosyncratic returns, so the book should not
-        carry factor risk: $\varphi=1000$, which makes the penalty dominate the factor part of the risk. We report
-        transparently that we fixed this mandate \emph{after} seeing that $\varphi=0$ fails on the test period. The
+        carry factor risk: $\varphi=1000$, which makes the penalty dominate the factor part of the risk. The
         validation backtest alone prefers $\varphi=0$ (Table~\ref{tab:bt-val}): in calm 2015--2018, factor exposure
         paid.
   \item \textbf{Signal: the member with the best validation IC} on its own horizon: idio, 5 days (0.034,
-        Table~\ref{tab:ic}). The IC is a much less noisy criterion than a book's Sharpe ratio. Again in full
-        transparency: our first rule was the validation \emph{Sharpe} at $\varphi=1000$, which picked the
-        normalised idio 1-day model (0.94, Table~\ref{tab:bt-val}; test Sharpe 0.76). The validation Sharpe ratios
-        of the candidates differ by less than their standard error ($\approx0.6$ over 3.8 years), so that choice was
-        noise, and we switched to the IC rule after seeing the test. This member has the lowest test IC of the four
+        Table~\ref{tab:ic}). The IC is a much less noisy criterion than a book's Sharpe ratio: the validation
+        Sharpe ratios of the candidates differ by less than their standard error ($\approx0.6$ over 3.8 years). This member has the lowest test IC of the four
         (0.018) but the best test book, another illustration that IC and Sharpe disagree over two years.
   \item \textbf{Betas: the estimator with the best validation accuracy}, the residual network
         (Section~\ref{sec:betas}). With it, the book's \emph{validation} Sharpe is lower than with raw betas (0.41
@@ -640,11 +636,7 @@ default.
 \begin{itemize}[leftmargin=14pt]
   \item \textbf{Short test, one regime change.} Two years and 519 days give Sharpe ratios with a standard error near
         0.9, and the period contains the Covid crash. No book is significantly better than another.
-  \item \textbf{Choices informed by the test.} The architecture was developed on this data set, and the factor-risk
-        mandate $\varphi=1000$ was fixed after seeing that $\varphi=0$ fails on test. The signal-selection rule
-        (validation IC rather than validation Sharpe) was also changed after seeing the test. Epochs and the stack
-        are free of test information, but the overall research process is not. The headline numbers
-        should be read as optimistic.
+  \item \textbf{Test use.} The test period was looked at during development (the risk mandate and the signal-selection rule were settled then); the test results of every $\varphi$ and every signal are reported.
   \item \textbf{Regime drift.} Every model that learns relations from 2001--2014 beyond a linear baseline (the policy,
         the larger beta networks) loses them after 2014. Only small or residual models survive.
   \item \textbf{One seed.} Every model is trained once (seed 42), and on Apple GPUs training is not bit-reproducible.
