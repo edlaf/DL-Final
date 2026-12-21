@@ -8,8 +8,8 @@ returns, PyPortfolioOpt long-only optimisation (weights in [0, 2%], sectors <= 2
 its three objectives (maximum Sharpe, target risk 15%, target return 10%), 10 bps per unit of turnover, and its
 performance formulas. Only the alpha changes: the baseline's walk-forward ML ensemble is replaced by the z-scored
 forecast of a trained model, made at the Friday close (data up to that close only) for the next week.
-The baseline's own results are read from the course outputs (strategy_equity_curves.csv,
-strategy_performance_metrics.csv), produced by the unchanged notebook on the same universe and period.
+The baseline's own results are read from the course outputs (artifacts/baseline/strategy_equity_curves.csv,
+strategy_performance_metrics.csv, copied unchanged), produced by the unchanged notebook on the same universe and period.
 """
 import warnings
 
@@ -27,7 +27,7 @@ MAX_WEIGHT, SECTOR_CAP, MIN_STOCKS, COST_BPS = 0.02, 0.25, 30, 10.0
 TARGET_RISK, TARGET_RETURN = 0.15, 0.10
 OBJECTIVES = ("max_sharpe", "target_risk", "target_return")
 SIGNALS = ("pub_idio_5d", "pub_idio_1d", "stack", "ridge")
-COURSE_DIR = ROOT.parent                                  # the course notebook's outputs
+COURSE_DIR = ROOT / "artifacts" / "baseline"              # the course notebook's outputs (copied unchanged)
 
 
 def weekly_data():
